@@ -1,3 +1,36 @@
+services:
+  vaultwarden:
+    image: vaultwarden/server:latest
+    container_name: vaultwarden
+    restart: unless-stopped
+    environment:
+      DOMAIN: "https://vault.yourdomain.internal" # Or your Tailscale/LAN/public domain
+      SIGNUPS_ALLOWED: "true" # Flip to "false" after creating your account
+      WEBSOCKET_ENABLED: "true"
+    volumes:
+      - ./vw-data:/data
+    ports:
+      - "127.0.0.1:8080:80"
+https://vault.yourdomain.internal
+data:/data
+docker compose up -d
+services:
+  vaultwarden:
+    image: vaultwarden/server:latest
+    container_name: vaultwarden
+    restart: unless-stopped
+    environment:
+      DOMAIN: "https://vault.yourdomain.internal" # Or your Tailscale/LAN/public domain
+      SIGNUPS_ALLOWED: "true" # Flip to "false" after creating your account
+      WEBSOCKET_ENABLED: "true"
+    volumes:
+      - ./vw-data:/data
+    ports:
+      - "127.0.0.1:8080:80"
+https://vault.yourdomain.internal
+data:/data
+docker compose up -d
+https://vault.yourdomain.internal
 {
   "set_name": "adpbetty-master-set",
   "version": "v0.1.0",
