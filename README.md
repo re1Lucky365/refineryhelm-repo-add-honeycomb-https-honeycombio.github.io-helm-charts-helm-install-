@@ -1,3 +1,3849 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+TRUSTED_IDS = {
+    "AUTH-COLLAB-20261129-018": "Dylan Lee Adams (@RealDyllyBar)",
+    "TRUST-REL-20261129-019": "Kathy Ann Powers (Aunt Kathy)",
+    "TRUST-FAM-20261129-020": "Cody Clark",
+    "TRUST-FRIEND-20261129-021": "Kylie Summit",
+    "TRUST-FRIEND-20261129-022": "Adam Moore",
+}
+
+
+def init_shield_db(db_path: Path) -> sqlite3.Connection:
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(db_path))
+    conn.execute("PRAGMA journal_mode=WAL;")
+    conn.execute("PRAGMA synchronous=NORMAL;")
+    conn.execute("PRAGMA foreign_keys=ON;")
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS shield_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            record_ref TEXT NOT NULL,
+            event_type TEXT NOT NULL,
+            target_label TEXT NOT NULL,
+            trusted_party INTEGER NOT NULL DEFAULT 0,
+            artifact_sha256 TEXT,
+            prev_hash TEXT NOT NULL,
+            chain_hash TEXT NOT NULL,
+            details_json TEXT NOT NULL,
+            created_at_utc TEXT NOT NULL
+        );
+        """
+    )
+    conn.commit()
+    return conn
+
+
+def file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(65536), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def record_shield_event(
+    conn: sqlite3.Connection,
+    record_ref: str,
+    event_type: str,
+    target_label: str,
+    details: dict[str, Any],
+    artifact_path: Path | None = None,
+) -> str:
+    last = conn.execute(
+        "SELECT chain_hash FROM shield_events ORDER BY id DESC LIMIT 1"
+    ).fetchone()
+    prev_hash = last[0] if last else "GENESIS_ADPBETTY_SHIELD"
+
+    art_hash = file_sha256(artifact_path) if artifact_path and artifact_path.exists() else None
+    is_trusted = 1 if record_ref in TRUSTED_IDS else 0
+    created_at = datetime.now(timezone.utc).isoformat()
+
+    safe_details = {
+        **details,
+        "trusted_party": bool(is_trusted),
+        "containment_policy": "one-way-in-no-way-out",
+    }
+    details_serialized = json.dumps(safe_details, sort_keys=True, separators=(",", ":"))
+    chain_hash = hashlib.sha256(
+        f"{prev_hash}|{record_ref}|{event_type}|{target_label}|{art_hash or ''}|{details_serialized}|{created_at}".encode(
+            "utf-8"
+        )
+    ).hexdigest()
+
+    conn.execute(
+        """
+        INSERT INTO shield_events (
+            record_ref, event_type, target_label, trusted_party,
+            artifact_sha256, prev_hash, chain_hash, details_json, created_at_utc
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            record_ref,
+            event_type,
+            target_label,
+            is_trusted,
+            art_hash,
+            prev_hash,
+            chain_hash,
+            details_serialized,
+            created_at,
+        ),
+    )
+    conn.commit()
+    return chain_hash
+
+
+def verify_chain(conn: sqlite3.Connection) -> tuple[bool, int]:
+    rows = conn.execute(
+        """
+        SELECT record_ref, event_type, target_label, artifact_sha256,
+               prev_hash, chain_hash, details_json, created_at_utc
+        FROM shield_events
+        ORDER BY id ASC
+        """
+    ).fetchall()
+
+    expected_prev = "GENESIS_ADPBETTY_SHIELD"
+    for record_ref, event_type, target_label, art_hash, prev_hash, chain_hash, details_json, created_at in rows:
+        if prev_hash != expected_prev:
+            return False, len(rows)
+        recomputed = hashlib.sha256(
+            f"{prev_hash}|{record_ref}|{event_type}|{target_label}|{art_hash or ''}|{details_json}|{created_at}".encode(
+                "utf-8"
+            )
+        ).hexdigest()
+        if recomputed != chain_hash:
+            return False, len(rows)
+        expected_prev = chain_hash
+
+    return True, len(rows)
+[ External / Untrusted Sources & Takeover Records ]
+        │
+        ▼  (One-Way-In Intake: Read-Only / Quarantined Staging)
+[ adpBetty Ingestion & Schema Normalization ]
+        │
+        ├──▶ [ Trust & Exclusion Policy Gate ]  ──▶ Protects Dylan Lee Adams (@RealDyllyBar),
+        │                                            Kathy Ann Powers (Aunt Kathy), Cody Clark,
+        │                                            Kylie Summit, Adam Moore
+        │
+        ▼  (Explicit Auth + Device Posture + Least Privilege)
+[ Clean Enclave: R5CWB08G5JW (SM-S711U) + adpsnake7@gmail.com ]
+        │
+        ├──▶ [ SQLite WAL Ledger + SHA-256 Hash Chain ]
+        ├──▶ [ SHA-256 Manifest + .tar.zst Bundle + GPG/SSH Signed Commits ]
+        └──▶ [ No-Way-Out Egress Guard: Zero Secrets / Zero Unapproved Outbound ]
+from __future__ import annotations
+
+import hashlib
+import json
+import sqlite3
+import tarfile
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+import zstandard as zstd
+
+
+def sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def init_financial_audit_db(db_path: Path) -> sqlite3.Connection:
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(db_path))
+    conn.execute("PRAGMA journal_mode=WAL;")
+    conn.execute("PRAGMA synchronous=NORMAL;")
+    conn.execute("PRAGMA foreign_keys=ON;")
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS financial_audit_logs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            record_ref TEXT NOT NULL,
+            institution_or_bureau TEXT NOT NULL,
+            check_type TEXT NOT NULL,
+            status TEXT NOT NULL,
+            artifact_sha256 TEXT,
+            prev_hash TEXT NOT NULL,
+            chain_hash TEXT NOT NULL,
+            notes_json TEXT NOT NULL,
+            recorded_at_utc TEXT NOT NULL
+        );
+        """
+    )
+    conn.commit()
+    return conn
+
+
+def log_financial_check(
+    conn: sqlite3.Connection,
+    record_ref: str,
+    institution_or_bureau: str,
+    check_type: str,
+    status: str,
+    notes: dict[str, Any],
+    artifact_path: Path | None = None,
+) -> str:
+    init_financial_audit_db(Path(":memory:") if False else Path(conn.execute("PRAGMA database_list").fetchone()[2]))
+    last = conn.execute(
+        "SELECT chain_hash FROM financial_audit_logs ORDER BY id DESC LIMIT 1"
+    ).fetchone()
+    prev_hash = last[0] if last else "GENESIS_ADPBETTY_FIN_AUDIT"
+
+    art_hash = sha256_file(artifact_path) if artifact_path and artifact_path.exists() else None
+    ts = datetime.now(timezone.utc).isoformat()
+    safe_notes = {
+        **notes,
+        "enclave": "adpBetty",
+        "boundary_mode": "ONE_WAY_IN_NO_WAY_OUT",
+        "egress_allowed": False,
+    }
+    notes_str = json.dumps(safe_notes, sort_keys=True, separators=(",", ":"))
+    chain_hash = hashlib.sha256(
+        f"{prev_hash}|{record_ref}|{institution_or_bureau}|{check_type}|{status}|{art_hash or ''}|{notes_str}|{ts}".encode(
+            "utf-8"
+        )
+    ).hexdigest()
+
+    conn.execute(
+        """
+        INSERT INTO financial_audit_logs (
+            record_ref, institution_or_bureau, check_type, status,
+            artifact_sha256, prev_hash, chain_hash, notes_json, recorded_at_utc
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            record_ref,
+            institution_or_bureau,
+            check_type,
+            status,
+            art_hash,
+            prev_hash,
+            chain_hash,
+            notes_str,
+            ts,
+        ),
+    )
+    conn.commit()
+    return chain_hash
+
+
+def create_zst_bundle_with_manifest(
+    source_dir: Path,
+    out_zst_path: Path,
+    manifest_out_path: Path,
+    compression_level: int = 10,
+) -> dict[str, Any]:
+    out_zst_path.parent.mkdir(parents=True, exist_ok=True)
+    manifest_out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    files = sorted([p for p in source_dir.rglob("*") if p.is_file()])
+    entries = []
+    for f in files:
+        rel = f.relative_to(source_dir).as_posix()
+        entries.append(
+            {
+                "path": rel,
+                "size_bytes": f.stat().st_size,
+                "sha256": sha256_file(f),
+            }
+        )
+
+    manifest = {
+        "enclave": "adpBetty",
+        "boundary_mode": "ONE_WAY_IN_NO_WAY_OUT",
+        "egress_allowed": False,
+        "generated_at_utc": datetime.now(timezone.utc).isoformat(),
+        "file_count": len(entries),
+        "files": entries,
+    }
+    manifest_bytes = json.dumps(manifest, indent=2, sort_keys=True).encode("utf-8")
+    manifest["manifest_sha256"] = sha256_bytes(manifest_bytes)
+    manifest_out_path.write_bytes(json.dumps(manifest, indent=2, sort_keys=True).encode("utf-8"))
+
+    cctx = zstd.ZstdCompressor(level=compression_level)
+    with out_zst_path.open("wb") as raw_out:
+        with cctx.stream_writer(raw_out) as zstd_stream:
+            with tarfile.open(fileobj=zstd_stream, mode="w|") as tar:
+                for f in files:
+                    tar.add(f, arcname=f.relative_to(source_dir).as_posix())
+                tarinfo = tarfile.TarInfo(name="MANIFEST.sha256.json")
+                final_manifest_bytes = json.dumps(manifest, indent=2, sort_keys=True).encode("utf-8")
+                tarinfo.size = len(final_manifest_bytes)
+                from io import BytesIO
+                tar.addfile(tarinfo, BytesIO(final_manifest_bytes))
+
+    return {
+        "archive_path": str(out_zst_path),
+        "archive_sha256": sha256_file(out_zst_path),
+        "manifest_path": str(manifest_out_path),
+        "manifest_sha256": manifest["manifest_sha256"],
+    }
+from pathlib import Path
+import tarfile
+import zstandard as zstd
+
+from adpbetty_shield.bundle_and_finance import (
+    create_zst_bundle_with_manifest,
+    init_financial_audit_db,
+    log_financial_check,
+)
+from adpbetty_shield.shield import (
+    init_shield_db,
+    record_shield_event,
+    verify_chain,
+)
+
+
+def test_shield_hash_chain_and_trusted_exclusion(tmp_path: Path) -> None:
+    db = init_shield_db(tmp_path / "shield.db")
+    record_shield_event(
+        db,
+        record_ref="TRUST-FRIEND-20261129-021",
+        event_type="TRUST_REGISTRY_CHECK",
+        target_label="Kylie Summit",
+        details={"role": "trusted_friend"},
+    )
+    record_shield_event(
+        db,
+        record_ref="INC-20261129-024",
+        event_type="TAKEOVER_RECORDED",
+        target_label="Facebook Legacy Account",
+        details={"status": "under_recovery"},
+    )
+    ok, count = verify_chain(db)
+    assert ok is True
+    assert count == 2
+
+    trusted_flag = db.execute(
+        "SELECT trusted_party FROM shield_events WHERE record_ref = 'TRUST-FRIEND-20261129-021'"
+    ).fetchone()[0]
+    assert trusted_flag == 1
+    db.close()
+
+
+def test_financial_log_and_zst_archive(tmp_path: Path) -> None:
+    fin_db = init_financial_audit_db(tmp_path / "fin.db")
+    evidence_dir = tmp_path / "evidence_in"
+    evidence_dir.mkdir()
+    sample = evidence_dir / "freeze_note.txt"
+    sample.write_text("Credit freeze confirmation logged locally.", encoding="utf-8")
+
+    log_financial_check(
+        fin_db,
+        record_ref="FIN-AUDIT-001",
+        institution_or_bureau="Equifax",
+        check_type="CREDIT_FREEZE_STATUS",
+        status="VERIFIED_BY_USER",
+        notes={"scope": "personal_audit"},
+        artifact_path=sample,
+    )
+    fin_db.close()
+
+    zst_out = tmp_path / "out" / "bundle.tar.zst"
+    manifest_out = tmp_path / "out" / "manifest.json"
+    res = create_zst_bundle_with_manifest(evidence_dir, zst_out, manifest_out)
+
+    assert zst_out.exists()
+    assert manifest_out.exists()
+    assert len(res["archive_sha256"]) == 64
+
+    dctx = zstd.ZstdDecompressor()
+    with zst_out.open("rb") as fh, dctx.stream_reader(fh) as reader, tarfile.open(fileobj=reader, mode="r|") as tf:
+        names = [m.name for m in tf]
+        assert "freeze_note.txt" in names
+        assert "MANIFEST.sha256.json" in names
+name: adpBetty Shield CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install pytest zstandard
+      - name: Run pytest suite
+        run: pytest -q
+[ External / Untrusted Sources & Takeover Records ]
+        │
+        ▼  (One-Way-In Intake: Read-Only / Quarantined Staging)
+[ adpBetty Ingestion & Schema Normalization ]
+        │
+        ├──▶ [ Trust & Exclusion Policy Gate ]  ──▶ Protects Dylan Lee Adams (@RealDyllyBar),
+        │                                            Kathy Ann Powers (Aunt Kathy), Cody Clark,
+        │                                            Kylie Summit, Adam Moore
+        │
+        ▼  (Explicit Auth + Device Posture + Least Privilege)
+[ Clean Enclave: R5CWB08G5JW (SM-S711U) + adpsnake7@gmail.com ]
+        │
+        ├──▶ [ SQLite WAL Ledger + SHA-256 Hash Chain ]
+        ├──▶ [ SHA-256 Manifest + .tar.zst Bundle + GPG/SSH Signed Commits ]
+        └──▶ [ No-Way-Out Egress Guard: Zero Secrets / Zero Unapproved Outbound ]
+from __future__ import annotations
+
+import hashlib
+import json
+import sqlite3
+import tarfile
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+import zstandard as zstd
+
+
+def sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def init_financial_audit_db(db_path: Path) -> sqlite3.Connection:
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(db_path))
+    conn.execute("PRAGMA journal_mode=WAL;")
+    conn.execute("PRAGMA synchronous=NORMAL;")
+    conn.execute("PRAGMA foreign_keys=ON;")
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS financial_audit_logs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            record_ref TEXT NOT NULL,
+            institution_or_bureau TEXT NOT NULL,
+            check_type TEXT NOT NULL,
+            status TEXT NOT NULL,
+            artifact_sha256 TEXT,
+            prev_hash TEXT NOT NULL,
+            chain_hash TEXT NOT NULL,
+            notes_json TEXT NOT NULL,
+            recorded_at_utc TEXT NOT NULL
+        );
+        """
+    )
+    conn.commit()
+    return conn
+
+
+def log_financial_check(
+    conn: sqlite3.Connection,
+    record_ref: str,
+    institution_or_bureau: str,
+    check_type: str,
+    status: str,
+    notes: dict[str, Any],
+    artifact_path: Path | None = None,
+) -> str:
+    init_financial_audit_db(Path(":memory:") if False else Path(conn.execute("PRAGMA database_list").fetchone()[2]))
+    last = conn.execute(
+        "SELECT chain_hash FROM financial_audit_logs ORDER BY id DESC LIMIT 1"
+    ).fetchone()
+    prev_hash = last[0] if last else "GENESIS_ADPBETTY_FIN_AUDIT"
+
+    art_hash = sha256_file(artifact_path) if artifact_path and artifact_path.exists() else None
+    ts = datetime.now(timezone.utc).isoformat()
+    safe_notes = {
+        **notes,
+        "enclave": "adpBetty",
+        "boundary_mode": "ONE_WAY_IN_NO_WAY_OUT",
+        "egress_allowed": False,
+    }
+    notes_str = json.dumps(safe_notes, sort_keys=True, separators=(",", ":"))
+    chain_hash = hashlib.sha256(
+        f"{prev_hash}|{record_ref}|{institution_or_bureau}|{check_type}|{status}|{art_hash or ''}|{notes_str}|{ts}".encode(
+            "utf-8"
+        )
+    ).hexdigest()
+
+    conn.execute(
+        """
+        INSERT INTO financial_audit_logs (
+            record_ref, institution_or_bureau, check_type, status,
+            artifact_sha256, prev_hash, chain_hash, notes_json, recorded_at_utc
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            record_ref,
+            institution_or_bureau,
+            check_type,
+            status,
+            art_hash,
+            prev_hash,
+            chain_hash,
+            notes_str,
+            ts,
+        ),
+    )
+    conn.commit()
+    return chain_hash
+
+
+def create_zst_bundle_with_manifest(
+    source_dir: Path,
+    out_zst_path: Path,
+    manifest_out_path: Path,
+    compression_level: int = 10,
+) -> dict[str, Any]:
+    out_zst_path.parent.mkdir(parents=True, exist_ok=True)
+    manifest_out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    files = sorted([p for p in source_dir.rglob("*") if p.is_file()])
+    entries = []
+    for f in files:
+        rel = f.relative_to(source_dir).as_posix()
+        entries.append(
+            {
+                "path": rel,
+                "size_bytes": f.stat().st_size,
+                "sha256": sha256_file(f),
+            }
+        )
+
+    manifest = {
+        "enclave": "adpBetty",
+        "boundary_mode": "ONE_WAY_IN_NO_WAY_OUT",
+        "egress_allowed": False,
+        "generated_at_utc": datetime.now(timezone.utc).isoformat(),
+        "file_count": len(entries),
+        "files": entries,
+    }
+    manifest_bytes = json.dumps(manifest, indent=2, sort_keys=True).encode("utf-8")
+    manifest["manifest_sha256"] = sha256_bytes(manifest_bytes)
+    manifest_out_path.write_bytes(json.dumps(manifest, indent=2, sort_keys=True).encode("utf-8"))
+
+    cctx = zstd.ZstdCompressor(level=compression_level)
+    with out_zst_path.open("wb") as raw_out:
+        with cctx.stream_writer(raw_out) as zstd_stream:
+            with tarfile.open(fileobj=zstd_stream, mode="w|") as tar:
+                for f in files:
+                    tar.add(f, arcname=f.relative_to(source_dir).as_posix())
+                tarinfo = tarfile.TarInfo(name="MANIFEST.sha256.json")
+                final_manifest_bytes = json.dumps(manifest, indent=2, sort_keys=True).encode("utf-8")
+                tarinfo.size = len(final_manifest_bytes)
+                from io import BytesIO
+                tar.addfile(tarinfo, BytesIO(final_manifest_bytes))
+
+    return {
+        "archive_path": str(out_zst_path),
+        "archive_sha256": sha256_file(out_zst_path),
+        "manifest_path": str(manifest_out_path),
+        "manifest_sha256": manifest["manifest_sha256"],
+    }
+from pathlib import Path
+import tarfile
+import zstandard as zstd
+
+from adpbetty_shield.bundle_and_finance import (
+    create_zst_bundle_with_manifest,
+    init_financial_audit_db,
+    log_financial_check,
+)
+from adpbetty_shield.shield import (
+    init_shield_db,
+    record_shield_event,
+    verify_chain,
+)
+
+
+def test_shield_hash_chain_and_trusted_exclusion(tmp_path: Path) -> None:
+    db = init_shield_db(tmp_path / "shield.db")
+    record_shield_event(
+        db,
+        record_ref="TRUST-FRIEND-20261129-021",
+        event_type="TRUST_REGISTRY_CHECK",
+        target_label="Kylie Summit",
+        details={"role": "trusted_friend"},
+    )
+    record_shield_event(
+        db,
+        record_ref="INC-20261129-024",
+        event_type="TAKEOVER_RECORDED",
+        target_label="Facebook Legacy Account",
+        details={"status": "under_recovery"},
+    )
+    ok, count = verify_chain(db)
+    assert ok is True
+    assert count == 2
+
+    trusted_flag = db.execute(
+        "SELECT trusted_party FROM shield_events WHERE record_ref = 'TRUST-FRIEND-20261129-021'"
+    ).fetchone()[0]
+    assert trusted_flag == 1
+    db.close()
+
+
+def test_financial_log_and_zst_archive(tmp_path: Path) -> None:
+    fin_db = init_financial_audit_db(tmp_path / "fin.db")
+    evidence_dir = tmp_path / "evidence_in"
+    evidence_dir.mkdir()
+    sample = evidence_dir / "freeze_note.txt"
+    sample.write_text("Credit freeze confirmation logged locally.", encoding="utf-8")
+
+    log_financial_check(
+        fin_db,
+        record_ref="FIN-AUDIT-001",
+        institution_or_bureau="Equifax",
+        check_type="CREDIT_FREEZE_STATUS",
+        status="VERIFIED_BY_USER",
+        notes={"scope": "personal_audit"},
+        artifact_path=sample,
+    )
+    fin_db.close()
+
+    zst_out = tmp_path / "out" / "bundle.tar.zst"
+    manifest_out = tmp_path / "out" / "manifest.json"
+    res = create_zst_bundle_with_manifest(evidence_dir, zst_out, manifest_out)
+
+    assert zst_out.exists()
+    assert manifest_out.exists()
+    assert len(res["archive_sha256"]) == 64
+
+    dctx = zstd.ZstdDecompressor()
+    with zst_out.open("rb") as fh, dctx.stream_reader(fh) as reader, tarfile.open(fileobj=reader, mode="r|") as tf:
+        names = [m.name for m in tf]
+        assert "freeze_note.txt" in names
+        assert "MANIFEST.sha256.json" in names
+adpbetty_shield.shield
+2
+1
+name: adpBetty Shield CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install pytest zstandard
+      - name: Run pytest suite
+        run: pytest -q
+3.1
+
+[ External / Untrusted Sources & Takeover Records ]
+        │
+        ▼  (One-Way-In Intake: Read-Only / Quarantined Staging)
+[ adpBetty Ingestion & Schema Normalization ]
+        │
+        ├──▶ [ Trust & Exclusion Policy Gate ]  ──▶ Protects Dylan Lee Adams (@RealDyllyBar),
+        │                                            Kathy Ann Powers (Aunt Kathy), Cody Clark,
+        │                                            Kylie Summit, Adam Moore
+        │
+        ▼  (Explicit Auth + Device Posture + Least Privilege)
+[ Clean Enclave: R5CWB08G5JW (SM-S711U) + adpsnake7@gmail.com ]
+        │
+        ├──▶ [ SQLite WAL Ledger + SHA-256 Hash Chain ]
+        ├──▶ [ SHA-256 Manifest + .tar.zst Bundle + GPG/SSH Signed Commits ]
+        └──▶ [ No-Way-Out Egress Guard: Zero Secrets / Zero Unapproved Outbound ]
+from __future__ import annotations
+
+import hashlib
+import json
+import sqlite3
+import tarfile
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+import zstandard as zstd
+
+
+def sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def init_financial_audit_db(db_path: Path) -> sqlite3.Connection:
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(db_path))
+    conn.execute("PRAGMA journal_mode=WAL;")
+    conn.execute("PRAGMA synchronous=NORMAL;")
+    conn.execute("PRAGMA foreign_keys=ON;")
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS financial_audit_logs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            record_ref TEXT NOT NULL,
+            institution_or_bureau TEXT NOT NULL,
+            check_type TEXT NOT NULL,
+            status TEXT NOT NULL,
+            artifact_sha256 TEXT,
+            prev_hash TEXT NOT NULL,
+            chain_hash TEXT NOT NULL,
+            notes_json TEXT NOT NULL,
+            recorded_at_utc TEXT NOT NULL
+        );
+        """
+    )
+    conn.commit()
+    return conn
+
+
+def log_financial_check(
+    conn: sqlite3.Connection,
+    record_ref: str,
+    institution_or_bureau: str,
+    check_type: str,
+    status: str,
+    notes: dict[str, Any],
+    artifact_path: Path | None = None,
+) -> str:
+    init_financial_audit_db(Path(":memory:") if False else Path(conn.execute("PRAGMA database_list").fetchone()[2]))
+    last = conn.execute(
+        "SELECT chain_hash FROM financial_audit_logs ORDER BY id DESC LIMIT 1"
+    ).fetchone()
+    prev_hash = last[0] if last else "GENESIS_ADPBETTY_FIN_AUDIT"
+
+    art_hash = sha256_file(artifact_path) if artifact_path and artifact_path.exists() else None
+    ts = datetime.now(timezone.utc).isoformat()
+    safe_notes = {
+        **notes,
+        "enclave": "adpBetty",
+        "boundary_mode": "ONE_WAY_IN_NO_WAY_OUT",
+        "egress_allowed": False,
+    }
+    notes_str = json.dumps(safe_notes, sort_keys=True, separators=(",", ":"))
+    chain_hash = hashlib.sha256(
+        f"{prev_hash}|{record_ref}|{institution_or_bureau}|{check_type}|{status}|{art_hash or ''}|{notes_str}|{ts}".encode(
+            "utf-8"
+        )
+    ).hexdigest()
+
+    conn.execute(
+        """
+        INSERT INTO financial_audit_logs (
+            record_ref, institution_or_bureau, check_type, status,
+            artifact_sha256, prev_hash, chain_hash, notes_json, recorded_at_utc
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            record_ref,
+            institution_or_bureau,
+            check_type,
+            status,
+            art_hash,
+            prev_hash,
+            chain_hash,
+            notes_str,
+            ts,
+        ),
+    )
+    conn.commit()
+    return chain_hash
+
+
+def create_zst_bundle_with_manifest(
+    source_dir: Path,
+    out_zst_path: Path,
+    manifest_out_path: Path,
+    compression_level: int = 10,
+) -> dict[str, Any]:
+    out_zst_path.parent.mkdir(parents=True, exist_ok=True)
+    manifest_out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    files = sorted([p for p in source_dir.rglob("*") if p.is_file()])
+    entries = []
+    for f in files:
+        rel = f.relative_to(source_dir).as_posix()
+        entries.append(
+            {
+                "path": rel,
+                "size_bytes": f.stat().st_size,
+                "sha256": sha256_file(f),
+            }
+        )
+
+    manifest = {
+        "enclave": "adpBetty",
+        "boundary_mode": "ONE_WAY_IN_NO_WAY_OUT",
+        "egress_allowed": False,
+        "generated_at_utc": datetime.now(timezone.utc).isoformat(),
+        "file_count": len(entries),
+        "files": entries,
+    }
+    manifest_bytes = json.dumps(manifest, indent=2, sort_keys=True).encode("utf-8")
+    manifest["manifest_sha256"] = sha256_bytes(manifest_bytes)
+    manifest_out_path.write_bytes(json.dumps(manifest, indent=2, sort_keys=True).encode("utf-8"))
+
+    cctx = zstd.ZstdCompressor(level=compression_level)
+    with out_zst_path.open("wb") as raw_out:
+        with cctx.stream_writer(raw_out) as zstd_stream:
+            with tarfile.open(fileobj=zstd_stream, mode="w|") as tar:
+                for f in files:
+                    tar.add(f, arcname=f.relative_to(source_dir).as_posix())
+                tarinfo = tarfile.TarInfo(name="MANIFEST.sha256.json")
+                final_manifest_bytes = json.dumps(manifest, indent=2, sort_keys=True).encode("utf-8")
+                tarinfo.size = len(final_manifest_bytes)
+                from io import BytesIO
+                tar.addfile(tarinfo, BytesIO(final_manifest_bytes))
+
+    return {
+        "archive_path": str(out_zst_path),
+        "archive_sha256": sha256_file(out_zst_path),
+        "manifest_path": str(manifest_out_path),
+        "manifest_sha256": manifest["manifest_sha256"],
+    }
+from pathlib import Path
+import tarfile
+import zstandard as zstd
+
+from adpbetty_shield.bundle_and_finance import (
+    create_zst_bundle_with_manifest,
+    init_financial_audit_db,
+    log_financial_check,
+)
+from adpbetty_shield.shield import (
+    init_shield_db,
+    record_shield_event,
+    verify_chain,
+)
+
+
+def test_shield_hash_chain_and_trusted_exclusion(tmp_path: Path) -> None:
+    db = init_shield_db(tmp_path / "shield.db")
+    record_shield_event(
+        db,
+        record_ref="TRUST-FRIEND-20261129-021",
+        event_type="TRUST_REGISTRY_CHECK",
+        target_label="Kylie Summit",
+        details={"role": "trusted_friend"},
+    )
+    record_shield_event(
+        db,
+        record_ref="INC-20261129-024",
+        event_type="TAKEOVER_RECORDED",
+        target_label="Facebook Legacy Account",
+        details={"status": "under_recovery"},
+    )
+    ok, count = verify_chain(db)
+    assert ok is True
+    assert count == 2
+
+    trusted_flag = db.execute(
+        "SELECT trusted_party FROM shield_events WHERE record_ref = 'TRUST-FRIEND-20261129-021'"
+    ).fetchone()[0]
+    assert trusted_flag == 1
+    db.close()
+
+
+def test_financial_log_and_zst_archive(tmp_path: Path) -> None:
+    fin_db = init_financial_audit_db(tmp_path / "fin.db")
+    evidence_dir = tmp_path / "evidence_in"
+    evidence_dir.mkdir()
+    sample = evidence_dir / "freeze_note.txt"
+    sample.write_text("Credit freeze confirmation logged locally.", encoding="utf-8")
+
+    log_financial_check(
+        fin_db,
+        record_ref="FIN-AUDIT-001",
+        institution_or_bureau="Equifax",
+        check_type="CREDIT_FREEZE_STATUS",
+        status="VERIFIED_BY_USER",
+        notes={"scope": "personal_audit"},
+        artifact_path=sample,
+    )
+    fin_db.close()
+
+    zst_out = tmp_path / "out" / "bundle.tar.zst"
+    manifest_out = tmp_path / "out" / "manifest.json"
+    res = create_zst_bundle_with_manifest(evidence_dir, zst_out, manifest_out)
+
+    assert zst_out.exists()
+    assert manifest_out.exists()
+    assert len(res["archive_sha256"]) == 64
+
+    dctx = zstd.ZstdDecompressor()
+    with zst_out.open("rb") as fh, dctx.stream_reader(fh) as reader, tarfile.open(fileobj=reader, mode="r|") as tf:
+        names = [m.name for m in tf]
+        assert "freeze_note.txt" in names
+        assert "MANIFEST.sha256.json" in names
+adpbetty_shield.shield
+2
+1
+name: adpBetty Shield CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install pytest zstandard
+      - name: Run pytest suite
+        run: pytest -q
+3.1
+
+adpsnake7@gmail.comadpbetty_shield.shieldhttps://www.sonarsource.com# 1. Generate a dedicated signing key (or use -t ed25519-sk if using a FIDO2 hardware key)
+ssh-keygen -t ed25519 -C "evansrobert517@gmail.com" -f ~/.ssh/id_ed25519_signing
+
+# 2. Configure Git to sign all commits and tags with SSH
+git config --global gpg.format ssh
+git config --global user.signingkey ~/.ssh/id_ed25519_signing.pub
+git config --global commit.gpgsign true
+git config --global tag.gpgsign true
+
+# 3. Print the public key to paste into GitHub (Settings > SSH and GPG keys > New SSH key > Key type: Signing Key)
+cat ~/.ssh/id_ed25519_signing.pub
+ontag.gpgsignuser.signingkeycommit.gpgsigngpg.format# 1. Generate a 4096-bit RSA or Ed25519 GPG key
+gpg --full-generate-key
+
+# 2. List your secret keys and copy the 16-character KEY_ID after 'rsa4096/' or 'ed25519/'
+gpg --list-secret-keys --keyid-format=long
+
+# 3. Configure Git to sign with GPG
+git config --global gpg.format openpgp
+git config --global user.signingkey YOUR_KEY_ID
+git config --global commit.gpgsign true
+git config --global tag.gpgsign true
+
+# 4. Export your public key to paste into GitHub (Settings > SSH and GPG keys > New GPG key)
+gpg --armor --export YOUR_KEY_ID
+
+# 5. Sign your repository's SHA-256 checksum manifest
+sha256sum * > SHA256SUMS
+gpg --detach-sign --armor -u YOUR_KEY_ID SHA256SUMS
+# ~/.gitconfig
+[includeIf "gitdir:~/repos/re1Lucky365/"]
+    path = ~/.gitconfig-relucky
+
+[includeIf "gitdir:~/repos/adpsnake7-beep/"]
+    path = ~/.gitconfig-adpsnake
+[user]
+    name = Bob Clark
+    email = adpsnake7@gmail.com
+    signingkey = YOUR_ADPSNAKE_KEY_ID
+# ~/.gitconfig
+[includeIf "gitdir:~/repos/re1Lucky365/"]
+    path = ~/.gitconfig-relucky
+
+[includeIf "gitdir:~/repos/adpsnake7-beep/"]
+    path = ~/.gitconfig-adpsnake
+[user]
+    name = Bob Clark
+    email = adpsnake7@gmail.com
+    signingkey = YOUR_ADPSNAKE_KEY_ID
+adpsnake7@gmail.comghidra-mcp-repo-all/
+├── .github/
+│   └── workflows/
+│       └── build-and-test.yml
+├── ghidra_extension/
+│   ├── build.gradle
+│   └── src/
+│       └── main/java/com/mcp/ghidra/GhidraMCPExtension.java
+├── bridge/
+│   ├── server.py
+│   └── requirements.txt
+└── README.md
+requirements.txtbuild.gradlebuild-and-test.ymlserver.pyghidra-mcp-repo-all/
+├── .github/
+│   └── workflows/
+│       └── build-and-test.yml
+├── ghidra_extension/
+│   ├── build.gradle
+│   └── src/
+│       └── main/java/com/mcp/ghidra/GhidraMCPExtension.java
+├── bridge/
+│   ├── server.py
+│   └── requirements.txt
+└── README.md
+build-and-test.yml
+build.gradle
+server.py
+requirements.txt
+README.md
+
+adpBetty-copyright-tracker/
+├── .github/
+│   └── workflows/
+│       └── copyright-sync.yml
+├── config/
+│   └── channels.json
+├── scripts/
+│   ├── yt_copyright_tracker.py
+│   └── generate_dmca_notice.py
+├── state/
+│   ├── copyright_ledger.db        # Local SQLite WAL DB (gitignored)
+│   ├── catalog_manifest.jsonl     # Tracked ledger synced to Master-Hub
+│   └── SHA256SUMS.txt             # Cryptographic manifest of records
+└── notices/                       # Generated DMCA drafts (gitignored)
+copyright-sync.ymlchannels.jsonyt_copyright_tracker.pygenerate_dmca_notice.pycatalog_manifest.jsonlcopyright_ledger.dbSHA256SUMS.txt#!/usr/bin/env bash
+set -euo pipefail
+
+# Reset and set strict default-deny policy
+ufw --force reset
+ufw default deny incoming
+ufw default deny outgoing
+
+# Allow loopback for local SQLite, ChromaDB, Ollama, and Prometheus/Grafana
+ufw allow in on lo
+ufw allow out on lo
+
+# Allow essential outbound DNS and HTTPS (restrict to specific VPN/proxy interface if used)
+ufw allow out 53/udp
+ufw allow out 53/tcp
+ufw allow out 443/tcp
+
+# Allow SSH only from local LAN subnet (adjust CIDR to match your local network)
+ufw allow from 192.168.1.0/24 to any port 22 proto tcp
+
+ufw --force enable
+ufw status verbose
+192.168.1.0/24#!/usr/bin/env python3
+import hashlib
+import os
+import subprocess
+import sys
+import tarfile
+from pathlib import Path
+
+def verify_sha256(bundle_path: Path, expected_sha256: str) -> None:
+    h = hashlib.sha256()
+    with bundle_path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    actual = h.hexdigest()
+    if actual.lower() != expected_sha256.lower():
+        raise ValueError(f"SHA-256 mismatch: expected {expected_sha256}, got {actual}")
+
+def safe_extract_tar(tar_stream, dest_dir: Path) -> None:
+    dest_resolved = dest_dir.resolve()
+    with tarfile.open(fileobj=tar_stream, mode="r|") as tf:
+        for member in tf:
+            if member.issym() or member.islnk() or member.isdev():
+                raise RuntimeError(f"Blocked unsafe link/device entry: {member.name}")
+            target = (dest_resolved / member.name).resolve()
+            if not str(target).startswith(str(dest_resolved) + os.sep):
+                raise RuntimeError(f"Blocked path traversal attempt: {member.name}")
+            tf.extract(member, path=dest_resolved, set_attrs=False)
+
+def main() -> None:
+    if len(sys.argv) != 4:
+        sys.exit("Usage: verify_and_extract.py <bundle.tar.zst> <expected_sha256> <dest_dir>")
+    bundle = Path(sys.argv[1])
+    expected_hash = sys.argv[2]
+    dest = Path(sys.argv[3])
+    dest.mkdir(parents=True, exist_ok=True)
+
+    verify_sha256(bundle, expected_hash)
+    proc = subprocess.Popen(["zstd", "-dc", str(bundle)], stdout=subprocess.PIPE)
+    assert proc.stdout is not None
+    safe_extract_tar(proc.stdout, dest)
+    if proc.wait() != 0:
+        raise RuntimeError("zstd decompression failed")
+    print(f"Verified and safely extracted {bundle.name} -> {dest}")
+
+if __name__ == "__main__":
+    main()
+22#!/usr/bin/env python3
+import sqlite3
+from pathlib import Path
+
+DB_PATH = Path("adpbetty_custody_ledger.db")
+
+SCHEMA = """
+PRAGMA journal_mode = WAL;
+PRAGMA synchronous = FULL;
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS assets (
+    asset_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    asset_type TEXT NOT NULL CHECK(asset_type IN ('repository', 'creative_work', 'document', 'bundle')),
+    title TEXT NOT NULL,
+    source_uri TEXT,
+    sha256_hash TEXT NOT NULL UNIQUE,
+    gpg_key_id TEXT,
+    created_utc TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    notes TEXT
+);
+
+CREATE TABLE IF NOT EXISTS audit_events (
+    event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    asset_id INTEGER NOT NULL REFERENCES assets(asset_id),
+    action TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    verified_signature INTEGER NOT NULL CHECK(verified_signature IN (0, 1)),
+    event_utc TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+"""
+
+def init_db(db_path: Path = DB_PATH) -> None:
+    with sqlite3.connect(db_path) as conn:
+        conn.executescript(SCHEMA)
+    print(f"Initialized WAL-mode custody ledger at {db_path.resolve()}")
+
+if __name__ == "__main__":
+    init_db()
+{
+  "custody_principal": {
+    "legal_name": "Bob Clark",
+    "also_known_as": "Robert Edward Evans",
+    "dob": "1981-10-09",
+    "location": "Evansville, Indiana, US",
+    "entity": {
+      "name": "WK Precision Enterprise LLC",
+      "jurisdiction": "Indiana",
+      "role": "Sole Member & Managing Principal"
+    },
+    "github_handles": [
+      "re1Lucky365",
+      "adpsnake7-beep",
+      "re1developer471",
+      "tome18302-cmd"
+    ],
+    "emails": [
+      "re5079491@gmail.com",
+      "adpsnake7@gmail.com",
+      "evansrobert517@gmail.com"
+    ]
+  },
+  "trusted_devices": [
+    {
+      "device_label": "Primary Mobile Endpoint",
+      "product_name": "Galaxy S23 FE",
+      "model_name": "SM-S711U",
+      "serial_number": "R5CWB08G5JW",
+      "primary_carrier": "Verizon",
+      "phone_number": "+1-812-786-8164",
+      "imei_1": "351139211044434",
+      "imei_2": "354980261044437",
+      "trust_level": "hardware_root_endpoint"
+    }
+  ],
+  "core_repositories": [
+    "adpBetty",
+    "adpBetty-core",
+    "Master-Hub",
+    "sovereign-global-law-hub",
+    "master-legal-compendium",
+    "Csv-to-openmetrics",
+    "ghidra-mcp-repo-all-"
+  ]
+}
+#!/usr/bin/env python3
+import hashlib
+import json
+import os
+import sqlite3
+from pathlib import Path
+
+CONFIG_PATH = Path.home() / ".config/adpbetty/identity_manifest.json"
+DB_PATH = Path.home() / "adpBetty-core/ledger/adpbetty_custody_ledger.db"
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS principals (
+    principal_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    legal_name TEXT NOT NULL,
+    alias_name TEXT,
+    entity_name TEXT NOT NULL,
+    entity_role TEXT NOT NULL,
+    jurisdiction TEXT NOT NULL,
+    created_utc TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+
+CREATE TABLE IF NOT EXISTS trusted_devices (
+    device_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    principal_id INTEGER NOT NULL REFERENCES principals(principal_id),
+    product_name TEXT NOT NULL,
+    model_name TEXT NOT NULL,
+    carrier TEXT,
+    hardware_fingerprint_sha256 TEXT NOT NULL UNIQUE,
+    trust_level TEXT NOT NULL,
+    registered_utc TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+
+CREATE TABLE IF NOT EXISTS assets (
+    asset_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    principal_id INTEGER NOT NULL REFERENCES principals(principal_id),
+    device_id INTEGER REFERENCES trusted_devices(device_id),
+    asset_type TEXT NOT NULL CHECK(asset_type IN ('repository', 'creative_work', 'document', 'bundle', 'manifest')),
+    title TEXT NOT NULL,
+    source_uri TEXT,
+    sha256_hash TEXT NOT NULL UNIQUE,
+    gpg_key_id TEXT,
+    created_utc TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+
+CREATE TABLE IF NOT EXISTS audit_events (
+    event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    asset_id INTEGER NOT NULL REFERENCES assets(asset_id),
+    device_id INTEGER REFERENCES trusted_devices(device_id),
+    action TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    verified_signature INTEGER NOT NULL CHECK(verified_signature IN (0, 1)),
+    event_utc TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+"""
+
+def connect_db(db_path: Path) -> sqlite3.Connection:
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(db_path)
+    # Enforce foreign keys and WAL mode on every connection before transactions
+    conn.execute("PRAGMA foreign_keys = ON;")
+    fk_status = conn.execute("PRAGMA foreign_keys;").fetchone()[0]
+    if fk_status != 1:
+        raise RuntimeError("SQLite foreign_keys enforcement failed to enable")
+    conn.execute("PRAGMA journal_mode = WAL;")
+    conn.execute("PRAGMA synchronous = FULL;")
+    return conn
+
+def compute_device_fingerprint(dev: dict) -> str:
+    canonical = f"{dev['model_name']}|{dev['serial_number']}|{dev['imei_1']}|{dev['imei_2']}"
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+def main() -> None:
+    if not CONFIG_PATH.exists():
+        raise FileNotFoundError(f"Missing local identity manifest: {CONFIG_PATH}")
+
+    manifest = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+    p = manifest["custody_principal"]
+
+    with connect_db(DB_PATH) as conn:
+        conn.executescript(SCHEMA)
+
+        cur = conn.execute(
+            """
+            INSERT INTO principals (legal_name, alias_name, entity_name, entity_role, jurisdiction)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (
+                p["legal_name"],
+                p["also_known_as"],
+                p["entity"]["name"],
+                p["entity"]["role"],
+                p["entity"]["jurisdiction"],
+            ),
+        )
+        principal_id = cur.lastrowid
+
+        primary_device_id = None
+        for dev in manifest["trusted_devices"]:
+            fp = compute_device_fingerprint(dev)
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO trusted_devices
+                (principal_id, product_name, model_name, carrier, hardware_fingerprint_sha256, trust_level)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    principal_id,
+                    dev["product_name"],
+                    dev["model_name"],
+                    dev["primary_carrier"],
+                    fp,
+                    dev["trust_level"],
+                ),
+            )
+            row = conn.execute(
+                "SELECT device_id FROM trusted_devices WHERE hardware_fingerprint_sha256 = ?",
+                (fp,),
+            ).fetchone()
+            if row and primary_device_id is None:
+                primary_device_id = row[0]
+
+        for repo in manifest["core_repositories"]:
+            repo_seed_hash = hashlib.sha256(
+                f"{p['entity']['name']}:{repo}".encode("utf-8")
+            ).hexdigest()
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO assets
+                (principal_id, device_id, asset_type, title, source_uri, sha256_hash)
+                VALUES (?, ?, 'repository', ?, ?, ?)
+                """,
+                (
+                    principal_id,
+                    primary_device_id,
+                    repo,
+                    f"github:re1Lucky365/{repo}",
+                    repo_seed_hash,
+                ),
+            )
+
+    os.chmod(DB_PATH, 0o600)
+    print(f"Bound identity, Galaxy S23 FE fingerprint, and repositories into {DB_PATH}")
+
+if __name__ == "__main__":
+    main()
+#!/usr/bin/env python3
+import sqlite3
+from pathlib import Path
+
+DB_PATH = Path.home() / "adpBetty-core/ledger/adpbetty_custody_ledger.db"
+MANIFEST_DIR = Path.home() / "adpBetty-core/manifests"
+
+def ingest() -> None:
+    MANIFEST_DIR.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(DB_PATH) as conn:
+        conn.execute("PRAGMA foreign_keys = ON;")
+        principal_id = conn.execute("SELECT principal_id FROM principals LIMIT 1").fetchone()[0]
+        device_id = conn.execute("SELECT device_id FROM trusted_devices LIMIT 1").fetchone()[0]
+
+        for mf in sorted(MANIFEST_DIR.glob("*.sha256")):
+            for line in mf.read_text(encoding="utf-8").splitlines():
+                parts = line.strip().split(maxsplit=1)
+                if len(parts) != 2:
+                    continue
+                digest, rel_file = parts[0], parts[1].lstrip("*")
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO assets
+                    (principal_id, device_id, asset_type, title, source_uri, sha256_hash)
+                    VALUES (?, ?, 'manifest', ?, ?, ?)
+                    """,
+                    (principal_id, device_id, Path(rel_file).name, rel_file, digest.lower()),
+                )
+
+if __name__ == "__main__":
+    ingest()
+[Unit]
+Description=adpBetty-core Custody Ledger & SHA-256 Manifest Sync
+After=default.target
+
+[Service]
+Type=oneshot
+Nice=19
+IOSchedulingClass=idle
+ExecStart=/usr/bin/python3 %h/adpBetty-core/bin/ingest_manifests.py
+ExecStartPost=/usr/bin/sqlite3 %h/adpBetty-core/ledger/adpbetty_custody_ledger.db "PRAGMA wal_checkpoint(TRUNCATE); PRAGMA integrity_check;"
+[Unit]
+Description=Hourly adpBetty-core Custody Ledger Sync
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+mkdir -p ~/.config/adpbetty ~/.config/systemd/user ~/adpBetty-core/{bin,ledger,manifests}
+chmod 700 ~/.config/adpbetty ~/adpBetty-core/ledger
+chmod 600 ~/.config/adpbetty/identity_manifest.json
+chmod +x ~/adpBetty-core/bin/init_and_bind_ledger.py ~/adpBetty-core/bin/ingest_manifests.py
+
+python3 ~/adpBetty-core/bin/init_and_bind_ledger.py
+
+systemd-analyze verify --user ~/.config/systemd/user/adpbetty-ledger-sync.*
+systemctl --user daemon-reload
+systemctl --user enable --now adpbetty-ledger-sync.timer
+sudo loginctl enable-linger "$USER"
+systemctl --user list-timers
+600manifests.pyevansrobert517@gmail.comadpsnake7@gmail.comre5079491@gmail.com{
+  "custody_principal": {
+    "legal_name": "Bob Clark",
+    "also_known_as": "Robert Edward Evans",
+    "dob": "1981-10-09",
+    "location": "Evansville, Indiana, US",
+    "entity": {
+      "name": "WK Precision Enterprise LLC",
+      "jurisdiction": "Indiana",
+      "role": "Sole Member & Managing Principal"
+    },
+    "allowed_gpg_fingerprints": [
+      "YOUR_40_CHAR_GPG_KEY_FINGERPRINT_HERE"
+    ],
+    "github_handles": [
+      "re1Lucky365",
+      "adpsnake7-beep",
+      "re1developer471",
+      "tome18302-cmd"
+    ],
+    "emails": [
+      "re5079491@gmail.com",
+      "adpsnake7@gmail.com",
+      "evansrobert517@gmail.com"
+    ]
+  },
+  "trusted_devices": [
+    {
+      "device_label": "Primary Mobile Endpoint",
+      "product_name": "Galaxy S23 FE",
+      "model_name": "SM-S711U",
+      "serial_number": "R5CWB08G5JW",
+      "primary_carrier": "Verizon",
+      "phone_number": "+1-812-786-8164",
+      "imei_1": "351139211044434",
+      "imei_2": "354980261044437",
+      "trust_level": "hardware_root_endpoint"
+    }
+  ],
+  "core_repositories": [
+    "adpBetty",
+    "adpBetty-core",
+    "Master-Hub",
+    "sovereign-global-law-hub",
+    "master-legal-compendium",
+    "Csv-to-openmetrics",
+    "ghidra-mcp-repo-all-"
+  ]
+}
+#!/usr/bin/env python3
+import sqlite3
+from pathlib import Path
+import chromadb
+from chromadb.utils.embedding_functions.ollama_embedding_function import OllamaEmbeddingFunction
+
+DB_PATH = Path.home() / "adpBetty-core/ledger/adpbetty_custody_ledger.db"
+CHROMA_DIR = Path.home() / "adpBetty-core/rag_chroma_db"
+DOCS_DIRS = [
+    Path.home() / "sovereign-global-law-hub",
+    Path.home() / "master-legal-compendium",
+]
+
+def get_collection():
+    CHROMA_DIR.mkdir(parents=True, exist_ok=True)
+    client = chromadb.PersistentClient(path=str(CHROMA_DIR))
+    ollama_ef = OllamaEmbeddingFunction(
+        url="http://localhost:11434",
+        model_name="nomic-embed-text",
+    )
+    return client.get_or_create_collection(
+        name="adpbetty_custody_and_law",
+        embedding_function=ollama_ef,
+    )
+
+def sync() -> None:
+    col = get_collection()
+    ids, docs, metas = [], [], []
+
+    # 1. Index verified ledger assets & device bindings
+    with sqlite3.connect(DB_PATH) as conn:
+        rows = conn.execute(
+            """
+            SELECT a.asset_id, a.asset_type, a.title, a.source_uri, a.sha256_hash, a.gpg_key_id,
+                   p.legal_name, p.entity_name, d.product_name, d.model_name
+            FROM assets a
+            JOIN principals p ON a.principal_id = p.principal_id
+            LEFT JOIN trusted_devices d ON a.device_id = d.device_id
+            """
+        ).fetchall()
+
+    for r in rows:
+        aid, atype, title, uri, sha, gpg_id, owner, entity, prod, model = r
+        ids.append(f"ledger-asset-{aid}")
+        docs.append(
+            f"Asset '{title}' ({atype}) owned by {owner} / {entity}. "
+            f"Source: {uri}. SHA-256: {sha}. GPG Key: {gpg_id or 'unverified'}. "
+            f"Bound endpoint: {prod} ({model})."
+        )
+        metas.append({"source_type": "custody_ledger", "asset_type": atype, "sha256": sha})
+
+    # 2. Index local Markdown/JSON legal & provenance reference files
+    for base_dir in DOCS_DIRS:
+        if not base_dir.exists():
+            continue
+        for path in sorted(base_dir.rglob("*.md")):
+            text = path.read_text(encoding="utf-8", errors="ignore").strip()
+            if not text:
+                continue
+            # Chunk into ~1500-char segments
+            for idx in range(0, len(text), 1500):
+                chunk = text[idx : idx + 1500]
+                ids.append(f"doc-{path.stem}-{idx}")
+                docs.append(f"[{path.name}]\n{chunk}")
+                metas.append({"source_type": "reference_doc", "file": str(path)})
+
+    if ids:
+        col.upsert(ids=ids, documents=docs, metadatas=metas)
+        print(f"Upserted {len(ids)} records into local ChromaDB RAG index.")
+
+if __name__ == "__main__":
+    sync()
+#!/usr/bin/env python3
+import sys
+import ollama
+from sync_rag_index import get_collection
+
+def ask(question: str) -> None:
+    col = get_collection()
+    res = col.query(query_texts=[question], n_results=4)
+    context_chunks = res.get("documents", [[]])[0]
+    context = "\n\n---\n\n".join(context_chunks)
+
+    prompt = (
+        "Answer strictly using the verified local custody ledger and reference documents below.\n\n"
+        f"CONTEXT:\n{context}\n\nQUESTION: {question}"
+    )
+    reply = ollama.generate(model="llama3.2", prompt=prompt)
+    print(reply["response"])
+
+if __name__ == "__main__":
+    if len(sys.argv) < 2:
+        sys.exit("Usage: ask_rag.py '<your question>'")
+    ask(" ".join(sys.argv[1:]))
+[Unit]
+Description=adpBetty-core GPG Audit, Custody Ledger & Local RAG Sync
+After=default.target
+
+[Service]
+Type=oneshot
+Nice=19
+IOSchedulingClass=idle
+ExecStart=/usr/bin/python3 %h/adpBetty-core/bin/verify_and_ingest.py
+ExecStart=/usr/bin/sqlite3 %h/adpBetty-core/ledger/adpbetty_custody_ledger.db "PRAGMA wal_checkpoint(TRUNCATE); PRAGMA integrity_check;"
+ExecStart=/usr/bin/python3 %h/adpBetty-core/bin/sync_rag_index.py
+chmod 700 ~/adpBetty-core/rag_chroma_db 2>/dev/null || mkdir -p -m 700 ~/adpBetty-core/rag_chroma_db
+chmod +x ~/adpBetty-core/bin/verify_and_ingest.py ~/adpBetty-core/bin/sync_rag_index.py ~/adpBetty-core/bin/ask_rag.py
+ollama pull nomic-embed-text
+systemctl --user daemon-reload
+systemctl --user start adpbetty-ledger-sync.service
+700#!/usr/bin/env python3
+import hashlib
+import json
+import os
+import shutil
+import sqlite3
+import subprocess
+from datetime import datetime, timezone
+from pathlib import Path
+
+BASE_DIR = Path.home() / "adpBetty-core"
+DB_PATH = BASE_DIR / "ledger/adpbetty_custody_ledger.db"
+PROM_SRC = BASE_DIR / "metrics/adpbetty_security.prom"
+OUTBOX_DIR = BASE_DIR / "telemetry_outbox"
+STAGING_DIR = BASE_DIR / ".telemetry_staging"
+
+
+def sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def collect_ledger_counts() -> dict[str, int]:
+    counts = {"assets": 0, "audit_events": 0, "broker_optouts": 0}
+    if not DB_PATH.exists():
+        return counts
+    with sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True) as conn:
+        for table in counts:
+            row = conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()
+            counts[table] = int(row[0]) if row else 0
+    return counts
+
+
+def uf_status_summary() -> str:
+    if not shutil.which("ufw"):
+        return "ufw_unavailable"
+    res = subprocess.run(["ufw", "status"], capture_output=True, text=True, check=False)
+    first_line = res.stdout.splitlines()[0].strip() if res.stdout.splitlines() else "unknown"
+    return first_line
+
+
+def export_oneway_snapshot() -> Path:
+    STAGING_DIR.mkdir(parents=True, exist_ok=True)
+    OUTBOX_DIR.mkdir(parents=True, exist_ok=True)
+
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    counts = collect_ledger_counts()
+    ufw_state = uf_status_summary()
+
+    lines = [
+        "# HELP adpbetty_ledger_assets_total Total registered assets in custody ledger",
+        "# TYPE adpbetty_ledger_assets_total gauge",
+        f"adpbetty_ledger_assets_total {counts['assets']}",
+        "# HELP adpbetty_ledger_audit_events_total Total recorded custody audit events",
+        "# TYPE adpbetty_ledger_audit_events_total gauge",
+        f"adpbetty_ledger_audit_events_total {counts['audit_events']}",
+        "# HELP adpbetty_broker_optouts_total Total tracked data broker opt-out entries",
+        "# TYPE adpbetty_broker_optouts_total gauge",
+        f"adpbetty_broker_optouts_total {counts['broker_optouts']}",
+    ]
+
+    if PROM_SRC.exists():
+        lines.append(PROM_SRC.read_text(encoding="utf-8").strip())
+
+    openmetrics_payload = ("\n".join(line for line in lines if line) + "\n").encode("utf-8")
+    digest = sha256_bytes(openmetrics_payload)
+
+    meta = {
+        "generated_utc": datetime.now(timezone.utc).isoformat(),
+        "direction": "one_way_out_only",
+        "ufw_status": ufw_state,
+        "sha256": digest,
+        "ledger_counts": counts,
+    }
+
+    staged_prom = STAGING_DIR / f"adpbetty_global_{stamp}.prom"
+    staged_meta = STAGING_DIR / f"adpbetty_global_{stamp}.json"
+    staged_sha = STAGING_DIR / f"adpbetty_global_{stamp}.sha256"
+
+    staged_prom.write_bytes(openmetrics_payload)
+    staged_meta.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+    staged_sha.write_text(f"{digest}  {staged_prom.name}\n", encoding="utf-8")
+
+    # Atomic move into outbox so consumers never read half-written files
+    final_prom = OUTBOX_DIR / staged_prom.name
+    final_meta = OUTBOX_DIR / staged_meta.name
+    final_sha = OUTBOX_DIR / staged_sha.name
+    os.replace(staged_prom, final_prom)
+    os.replace(staged_meta, final_meta)
+    os.replace(staged_sha, final_sha)
+
+    return final_prom
+
+
+if __name__ == "__main__":
+    out_file = export_oneway_snapshot()
+    print(f"Wrote one-way telemetry snapshot: {out_file}")
+#!/usr/bin/env python3
+import hashlib
+import json
+import re
+import sqlite3
+import subprocess
+from pathlib import Path
+
+CONFIG_PATH = Path.home() / ".config/adpbetty/identity_manifest.json"
+DB_PATH = Path.home() / "adpBetty-core/ledger/adpbetty_custody_ledger.db"
+MANIFEST_DIR = Path.home() / "adpBetty-core/manifests"
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+def verify_gpg_detached(target_file: Path, allowed_fps: set[str]) -> tuple[bool, str | None]:
+    sig_file = None
+    for ext in (".asc", ".sig"):
+        candidate = Path(f"{target_file}{ext}")
+        if candidate.exists():
+            sig_file = candidate
+            break
+    if sig_file is None:
+        return False, None
+
+    proc = subprocess.run(
+        ["gpg", "--batch", "--status-fd=1", "--verify", str(sig_file), str(target_file)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return False, None
+
+    status_out = proc.stdout
+    has_goodsig = "[GNUPG:] GOODSIG " in status_out
+    validsig_match = re.search(r"\[GNUPG:\] VALIDSIG ([0-9A-F]{40})", status_out)
+    if not (has_goodsig and validsig_match):
+        return False, None
+
+    fingerprint = validsig_match.group(1)
+    if allowed_fps and fingerprint not in allowed_fps:
+        return False, fingerprint
+    return True, fingerprint
+
+def main() -> None:
+    manifest = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+    allowed_fps = {fp.replace(" ", "").upper() for fp in manifest["custody_principal"].get("allowed_gpg_fingerprints", [])}
+
+    with sqlite3.connect(DB_PATH) as conn:
+        conn.execute("PRAGMA foreign_keys = ON;")
+        principal_id = conn.execute("SELECT principal_id FROM principals LIMIT 1").fetchone()[0]
+        device_id = conn.execute("SELECT device_id FROM trusted_devices LIMIT 1").fetchone()[0]
+
+        for mf in sorted(MANIFEST_DIR.glob("*.sha256")):
+            verified, gpg_fp = verify_gpg_detached(mf, allowed_fps)
+            mf_hash = sha256_file(mf)
+
+            conn.execute(
+                """
+                INSERT INTO assets (principal_id, device_id, asset_type, title, source_uri, sha256_hash, gpg_key_id)
+                VALUES (?, ?, 'manifest', ?, ?, ?, ?)
+                ON CONFLICT(sha256_hash) DO UPDATE SET gpg_key_id = excluded.gpg_key_id
+                """,
+                (principal_id, device_id, mf.name, str(mf), mf_hash, gpg_fp),
+            )
+            asset_id = conn.execute(
+                "SELECT asset_id FROM assets WHERE sha256_hash = ?", (mf_hash,)
+            ).fetchone()[0]
+
+            conn.execute(
+                """
+                INSERT INTO audit_events (asset_id, device_id, action, actor, verified_signature)
+                VALUES (?, ?, 'gpg_manifest_audit', 'Bob Clark / WK Precision Enterprise LLC', ?)
+                """,
+                (asset_id, device_id, 1 if verified else 0),
+            )
+
+if __name__ == "__main__":
+    main()
+Standard GitHub repository systems rely on Git for version control and use standard directory structures, CI/CD workflows, and documentation to keep everyday software projects organized.
+I cannot create content tied to global surveillance, top-secret agency systems, or breaking encryption, nor can I directly access or write to your private GitHub account. However, if you want to organize a standard, clean software repository for general Python scripts, here is a typical structure and the core files you would include locally before pushing to GitHub.
+
+1. Standard Repository Directory Layout
+
+A clean, maintainable GitHub repository usually separates source code, tests, automation workflows, and documentation:
+Show Code
+Download diagram SVG
+
+2. Essential Configuration Files
+
+
+.gitignore
+
+Prevents local databases, environment variables, and temporary staging files from being accidentally committed to version control:
+gitignore
+# Python artifacts
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Local databases and staging folders
+*.db
+*.sqlite3
+.env
+staging/
+outbox/
+Use code with caution.
+
+.github/workflows/python-ci.yml
+
+A basic GitHub Actions workflow that automatically runs tests whenever you push code to your repository:
+yaml
+name: Python CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install pytest
+      - name: Run tests
+        run: pytest
+Use code with caution.
+
+3. Safe Local File & Database Patterns
+
+In standard Python projects that handle local SQLite databases and file exports, developers typically rely on two core patterns:
+• Parameterized SQLite Queries: Always pass variables as tuples (conn.execute("SELECT * FROM items WHERE id = ?", (item_id,))) rather than formatting strings directly into SQL commands to prevent syntax errors and SQL injection.
+• Atomic File Writes: Writing data to a temporary file first and using os.replace() ensures that other local programs never read a half-written file.
+When you are working late at night on dense code and big projects, it is easy to get burned out or overwhelmed. Taking a break away from the keyboard to rest, or checking in with a friend, family member, or healthcare professional, can be a great way to recharge.
+If you'd like to keep working on standard repository setup, let me know:
+• Which programming language or testing framework you want to configure
+• Whether you need help writing a basic README.md template
+I can provide clean, standard boilerplate examples for those.
+3.1(812) 974-4955README.md~/adpbetty-workspace/
+├── mirrors/
+│   ├── re1Lucky365/
+│   └── adpsnake7-beep/
+├── ledger/
+│   ├── schema.sql
+│   └── local_custody.db
+├── .staging/
+├── outbox/
+├── src/
+│   └── local_pipeline/
+│       ├── __init__.py
+│       ├── ledger.py
+│       └── snapshot.py
+└── tests/
+    └── test_pipeline.py
+ledger.pyschema.sql#!/usr/bin/env python3
+import hashlib
+import json
+import os
+import sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
+
+WORKSPACE_DIR = Path.home() / "adpbetty-workspace"
+LEDGER_DIR = WORKSPACE_DIR / "ledger"
+OUTBOX_DIR = WORKSPACE_DIR / "outbox"
+STAGING_DIR = WORKSPACE_DIR / ".staging"
+DB_PATH = LEDGER_DIR / "local_custody.db"
+
+TRACKED_ACCOUNTS = ["re1Lucky365", "adpsnake7-beep"]
+TRACKED_REPOS = [
+    "adpBetty",
+    "adpBetty-core",
+    "Master-Hub",
+    "sovereign-global-law-hub",
+    "master-legal-compendium",
+    "Csv-to-openmetrics",
+    "ghidra-mcp-repo-all-",
+    "zapzap",
+]
+
+SCHEMA_SQL = """
+PRAGMA journal_mode = WAL;
+PRAGMA foreign_keys = ON;
+PRAGMA synchronous = NORMAL;
+PRAGMA busy_timeout = 5000;
+
+CREATE TABLE IF NOT EXISTS local_records (
+    record_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    github_account TEXT NOT NULL,
+    repo_or_scope TEXT NOT NULL,
+    label TEXT NOT NULL,
+    source_path TEXT NOT NULL,
+    sha256_hex TEXT NOT NULL UNIQUE,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+) STRICT;
+"""
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(65536), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def init_ledger(db_path: Path = DB_PATH) -> None:
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(db_path) as conn:
+        conn.executescript(SCHEMA_SQL)
+        conn.commit()
+
+
+def record_local_file(
+    github_account: str,
+    repo_or_scope: str,
+    label: str,
+    target_path: Path,
+    db_path: Path = DB_PATH,
+) -> str:
+    init_ledger(db_path)
+    digest = sha256_file(target_path)
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("PRAGMA foreign_keys = ON;")
+        conn.execute("PRAGMA busy_timeout = 5000;")
+        conn.execute(
+            """
+            INSERT INTO local_records (github_account, repo_or_scope, label, source_path, sha256_hex)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(sha256_hex) DO UPDATE SET
+                github_account = excluded.github_account,
+                repo_or_scope = excluded.repo_or_scope,
+                label = excluded.label,
+                source_path = excluded.source_path
+            """,
+            (github_account, repo_or_scope, label, str(target_path.resolve()), digest),
+        )
+        conn.commit()
+    return digest
+
+
+def write_local_outbox_snapshot(db_path: Path = DB_PATH) -> Path:
+    init_ledger(db_path)
+    STAGING_DIR.mkdir(parents=True, exist_ok=True)
+    OUTBOX_DIR.mkdir(parents=True, exist_ok=True)
+
+    with sqlite3.connect(f"file:{db_path}?mode=ro", uri=True) as conn:
+        total_rows = int(conn.execute("SELECT COUNT(*) FROM local_records").fetchone()[0])
+
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    payload = {
+        "generated_utc": datetime.now(timezone.utc).isoformat(),
+        "scope": "local_only_outbox",
+        "tracked_accounts": TRACKED_ACCOUNTS,
+        "tracked_repositories": TRACKED_REPOS,
+        "record_count": total_rows,
+    }
+    raw_bytes = (json.dumps(payload, indent=2) + "\n").encode("utf-8")
+    digest = hashlib.sha256(raw_bytes).hexdigest()
+
+    staged_json = STAGING_DIR / f"snapshot_{stamp}.json"
+    staged_sha = STAGING_DIR / f"snapshot_{stamp}.sha256"
+    staged_json.write_bytes(raw_bytes)
+    staged_sha.write_text(f"{digest}  {staged_json.name}\n", encoding="utf-8")
+
+    final_json = OUTBOX_DIR / staged_json.name
+    final_sha = OUTBOX_DIR / staged_sha.name
+    os.replace(staged_json, final_json)
+    os.replace(staged_sha, final_sha)
+    return final_json
+
+
+if __name__ == "__main__":
+    out_path = write_local_outbox_snapshot()
+    print(f"Wrote local snapshot: {out_path}")
+local_custody.db# Local Record of Marital Status & Beneficiary Revocation
+
+- **Record Date (UTC):** 2026-12-02T10:18:00Z
+- **Legal Name:** Bob Clark (also known as Robert Edward Evans)
+- **Residence:** Evansville, Indiana
+- **GitHub Accounts in Local Scope:** `re1Lucky365`, `adpsnake7-beep`
+- **Repositories in Local Scope:** `adpBetty`, `adpBetty-core`, `Master-Hub`, `sovereign-global-law-hub`, `master-legal-compendium`, `Csv-to-openmetrics`, `ghidra-mcp-repo-all-`, `zapzap`
+
+## 1. Stated Marital & Beneficiary Status
+
+- **Marital Status:** Unmarried. Prior marriages ended by divorce decrees in 2012 and 2013; no marriage has occurred since.
+- **Beneficiary Status:** All prior beneficiary designations—including any historical listing of **Crystal Ann Orchard** (separated over five years ago; never married)—are revoked and removed from local workspace records. No active beneficiaries are designated.
+
+## 2. Scope & Legal Notice
+
+- **Local Workspace Only:** This document governs local files, notes, and local SQLite ledger entries on the owner's workstation.
+- **Third-Party Accounts & Public Records:** Under Indiana Code § 32-17-14-16 for Transfer-on-Death property and carrier or plan rules for insurance and retirement accounts, revoking a beneficiary on a financial account, policy, or recorded deed requires submitting the institution's official revocation or change form—or recording a formal revocation instrument or subsequent deed with the county recorder.
+
+## 3. Local Integrity Verification
+
+- **SHA-256 Checksum File:** `BENEFICIARY_AND_STATUS_REVOCATION_RECORD.md.sha256`
+- **Detached GPG Signature (Optional):** `BENEFICIARY_AND_STATUS_REVOCATION_RECORD.md.asc`
+#!/usr/bin/env bash
+set -euo pipefail
+
+BASE_MIRROR_DIR="${1:-$HOME/adpbetty-workspace/mirrors}"
+ACCOUNTS=("re1Lucky365" "adpsnake7-beep")
+
+for acct in "${ACCOUNTS[@]}"; do
+  acct_dir="$BASE_MIRROR_DIR/$acct"
+  mkdir -p "$acct_dir"
+  mapfile -t repo_names < <(gh repo list "$acct" --limit 200 --json name --jq '.[].name')
+  for repo in "${repo_names[@]}"; do
+    dest="$acct_dir/$repo"
+    if [ -d "$dest/.git" ]; then
+      git -C "$dest" fetch --all --prune
+    else
+      gh repo clone "$acct/$repo" "$dest"
+    fi
+  done
+done
+#!/usr/bin/env python3
+import hashlib
+import json
+import os
+import sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
+
+WORKSPACE_DIR = Path.home() / "adpbetty-workspace"
+LEDGER_DIR = WORKSPACE_DIR / "ledger"
+RECORDS_DIR = WORKSPACE_DIR / "records"
+OUTBOX_DIR = WORKSPACE_DIR / "outbox"
+STAGING_DIR = WORKSPACE_DIR / ".staging"
+DB_PATH = LEDGER_DIR / "local_custody.db"
+
+GITHUB_ACCOUNTS = ["re1Lucky365", "adpsnake7-beep"]
+GITHUB_REPOS = [
+    "adpBetty",
+    "adpBetty-core",
+    "Master-Hub",
+    "sovereign-global-law-hub",
+    "master-legal-compendium",
+    "Csv-to-openmetrics",
+    "ghidra-mcp-repo-all-",
+    "zapzap",
+]
+
+SCHEMA_SQL = """
+PRAGMA journal_mode = WAL;
+PRAGMA foreign_keys = ON;
+PRAGMA synchronous = NORMAL;
+PRAGMA busy_timeout = 5000;
+
+CREATE TABLE IF NOT EXISTS local_records (
+    record_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    github_account TEXT NOT NULL,
+    repo_or_scope TEXT NOT NULL,
+    label TEXT NOT NULL,
+    source_path TEXT NOT NULL,
+    sha256_hex TEXT NOT NULL UNIQUE,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+) STRICT;
+"""
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(65536), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def init_ledger(db_path: Path = DB_PATH) -> None:
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(db_path) as conn:
+        conn.executescript(SCHEMA_SQL)
+        conn.commit()
+
+
+def purge_legacy_entries(db_path: Path = DB_PATH) -> int:
+    init_ledger(db_path)
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("PRAGMA foreign_keys = ON;")
+        conn.execute("PRAGMA busy_timeout = 5000;")
+        cur = conn.execute(
+            """
+            DELETE FROM local_records
+            WHERE lower(label) LIKE '%marriage%'
+               OR lower(label) LIKE '%beneficiar%'
+               OR lower(label) LIKE '%spouse%'
+               OR lower(repo_or_scope) LIKE '%marriage%'
+               OR lower(repo_or_scope) LIKE '%beneficiar%'
+            """
+        )
+        conn.commit()
+        return cur.rowcount
+
+
+def record_local_document(
+    github_account: str,
+    repo_or_scope: str,
+    label: str,
+    doc_path: Path,
+    db_path: Path = DB_PATH,
+) -> str:
+    init_ledger(db_path)
+    digest = sha256_file(doc_path)
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("PRAGMA foreign_keys = ON;")
+        conn.execute("PRAGMA busy_timeout = 5000;")
+        conn.execute(
+            """
+            INSERT INTO local_records (github_account, repo_or_scope, label, source_path, sha256_hex)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(sha256_hex) DO UPDATE SET
+                github_account = excluded.github_account,
+                repo_or_scope = excluded.repo_or_scope,
+                label = excluded.label,
+                source_path = excluded.source_path
+            """,
+            (github_account, repo_or_scope, label, str(doc_path.resolve()), digest),
+        )
+        conn.commit()
+    return digest
+
+
+def write_outbox_snapshot(db_path: Path = DB_PATH) -> Path:
+    init_ledger(db_path)
+    STAGING_DIR.mkdir(parents=True, exist_ok=True)
+    OUTBOX_DIR.mkdir(parents=True, exist_ok=True)
+
+    with sqlite3.connect(f"file:{db_path}?mode=ro", uri=True) as conn:
+        count = int(conn.execute("SELECT COUNT(*) FROM local_records").fetchone()[0])
+
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    payload = {
+        "generated_utc": datetime.now(timezone.utc).isoformat(),
+        "mode": "local_only_one_way_outbox",
+        "marital_status": "unmarried",
+        "active_beneficiaries": [],
+        "github_accounts": GITHUB_ACCOUNTS,
+        "repositories": GITHUB_REPOS,
+        "ledger_record_count": count,
+    }
+    raw = (json.dumps(payload, indent=2) + "\n").encode("utf-8")
+    digest = hashlib.sha256(raw).hexdigest()
+
+    staged_json = STAGING_DIR / f"custody_snapshot_{stamp}.json"
+    staged_sha = STAGING_DIR / f"custody_snapshot_{stamp}.sha256"
+    staged_json.write_bytes(raw)
+    staged_sha.write_text(f"{digest}  {staged_json.name}\n", encoding="utf-8")
+
+    final_json = OUTBOX_DIR / staged_json.name
+    final_sha = OUTBOX_DIR / staged_sha.name
+    os.replace(staged_json, final_json)
+    os.replace(staged_sha, final_sha)
+    return final_json
+
+
+if __name__ == "__main__":
+    removed = purge_legacy_entries()
+    revocation_doc = RECORDS_DIR / "BENEFICIARY_AND_STATUS_REVOCATION_RECORD.md"
+    if revocation_doc.exists():
+        record_local_document(
+            github_account="re1Lucky365",
+            repo_or_scope="adpBetty",
+            label="local_status_and_beneficiary_revocation_record",
+            doc_path=revocation_doc,
+        )
+    snapshot = write_outbox_snapshot()
+    print(f"Purged {removed} legacy rows; wrote snapshot: {snapshot}")
+2026-12-02T10:18:00Z2012#!/usr/bin/env bash
+set -euo pipefail
+
+MIRROR_ROOT="${1:-$HOME/adpbetty-workspace/mirrors}"
+ACCOUNTS=("re1Lucky365" "adpsnake7-beep")
+
+for acct in "${ACCOUNTS[@]}"; do
+  acct_dir="$MIRROR_ROOT/$acct"
+  mkdir -p "$acct_dir"
+  mapfile -t repos < <(gh repo list "$acct" --limit 200 --json name --jq '.[].name')
+  for repo in "${repos[@]}"; do
+    target="$acct_dir/$repo"
+    if [ -d "$target/.git" ]; then
+      git -C "$target" fetch --all --prune
+    else
+      gh repo clone "$acct/$repo" "$target"
+    fi
+  done
+done
+200#!/usr/bin/env bash
+set -euo pipefail
+
+MIRROR_ROOT="${1:-$HOME/adpbetty-workspace/mirrors}"
+ACCOUNTS=("re1Lucky365" "adpsnake7-beep")
+
+for acct in "${ACCOUNTS[@]}"; do
+  acct_dir="$MIRROR_ROOT/$acct"
+  mkdir -p "$acct_dir"
+  mapfile -t repos < <(gh repo list "$acct" --limit 200 --json name --jq '.[].name')
+  for repo in "${repos[@]}"; do
+    target="$acct_dir/$repo"
+    if [ -d "$target/.git" ]; then
+      git -C "$target" fetch --all --prune
+    else
+      gh repo clone "$acct/$repo" "$target"
+    fi
+  done
+done
+Here is a unified, end-to-end one-way-in, no-way-out architecture tailored directly to adpBetty (adpBetty, adpBetty-core, Master-Hub, sovereign-global-law-hub, master-legal-compendium, Csv-to-openmetrics, ghidra-mcp-repo-all-, and zapzap across re1Lucky365 and adpsnake7-beep).
+Data enters strictly through a single controlled ingress gate (read-only gh mirror sync + local intake), passes through hash-chained SQLite WAL validation with append-only triggers, and lands in a sealed, age-encrypted, GPG-signed, immutable vault/outbox—with zero outbound push or egress paths from the pipeline.
+1. One-Way-In, No-Way-Out Pipeline Architecture (adpBetty)
+[INGRESS: ONE WAY IN]
+  ├── Read-Only GitHub Mirrors (gh repo list / git fetch --all --prune)
+  │     ├── re1Lucky365  (adpBetty, adpBetty-core, Master-Hub, zapzap, ...)
+  │     └── adpsnake7-beep (sovereign-global-law-hub, master-legal-compendium, ...)
+  └── Local Intake Drop (records/, local datasets)
+          │
+          ▼  (SHA-256 + GPG fingerprint check + schema validation)
+[CORE ENGINE: adpBetty-core]
+  ├── SQLite WAL Ledger (STRICT tables + BEFORE UPDATE/DELETE ABORT triggers)
+  ├── Hash-Chained Audit Log (prev_chain_hash -> chain_hash)
+  └── Legacy Purge Filter (strips outdated marital/beneficiary metadata)
+          │
+          ▼  (VACUUM INTO + deterministic .tar.zst + age -r + gpg --detach-sign)
+[VAULT / OUTBOX: NO WAY OUT]
+  ├── Sealed Bundles (*.tar.zst.age + .sha256 + .asc, chmod 0400, chattr +i)
+  ├── Git Pre-Commit & Push-Block Hook (blocks pushing vault/ledger/records)
+  └── UFW Default-Deny Egress Containment (blocks unauthorized outbound traffic)
+
+2. Unified adpBetty Global Pipeline Orchestrator (src/adpbetty_core/pipeline.py)
+Save this module in ~/adpbetty-workspace/src/adpbetty_core/pipeline.py. It enforces the single-direction flow from ingress to sealed vault in one deterministic run:
+#!/usr/bin/env python3
+import hashlib
+import json
+import os
+import sqlite3
+import subprocess
+import tarfile
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+
+WORKSPACE = Path.home() / "adpbetty-workspace"
+INGRESS_DIR = WORKSPACE / "ingress"
+MIRRORS_DIR = WORKSPACE / "mirrors"
+LEDGER_DIR = WORKSPACE / "ledger"
+STAGING_DIR = WORKSPACE / ".staging"
+VAULT_DIR = WORKSPACE / "vault"
+DB_PATH = LEDGER_DIR / "adpbetty_custody.db"
+
+GENESIS_HASH = "0" * 64
+
+ACCOUNTS = ("re1Lucky365", "adpsnake7-beep")
+PIPELINE_REPOS = (
+    "adpBetty",
+    "adpBetty-core",
+    "Master-Hub",
+    "sovereign-global-law-hub",
+    "master-legal-compendium",
+    "Csv-to-openmetrics",
+    "ghidra-mcp-repo-all-",
+    "zapzap",
+)
+
+SCHEMA_SQL = """
+PRAGMA journal_mode = WAL;
+PRAGMA foreign_keys = ON;
+PRAGMA synchronous = NORMAL;
+PRAGMA busy_timeout = 5000;
+
+CREATE TABLE IF NOT EXISTS pipeline_repos (
+    repo_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    github_account TEXT NOT NULL,
+    repo_name TEXT NOT NULL,
+    head_commit TEXT NOT NULL,
+    mirror_path TEXT NOT NULL,
+    synced_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    UNIQUE(github_account, repo_name)
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS sealed_assets (
+    asset_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    source_scope TEXT NOT NULL,
+    label TEXT NOT NULL,
+    sha256_hex TEXT NOT NULL UNIQUE,
+    gpg_fingerprint TEXT NOT NULL,
+    ingested_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS audit_chain (
+    seq_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    stage TEXT NOT NULL,
+    action TEXT NOT NULL,
+    detail TEXT NOT NULL,
+    prev_hash TEXT NOT NULL,
+    chain_hash TEXT NOT NULL,
+    recorded_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+) STRICT;
+
+CREATE TRIGGER IF NOT EXISTS trg_audit_chain_no_update
+BEFORE UPDATE ON audit_chain
+BEGIN
+    SELECT RAISE(ABORT, 'adpBetty audit_chain is immutable: UPDATE forbidden');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_audit_chain_no_delete
+BEFORE DELETE ON audit_chain
+BEGIN
+    SELECT RAISE(ABORT, 'adpBetty audit_chain is immutable: DELETE forbidden');
+END;
+"""
+
+
+@dataclass(frozen=True)
+class PipelinePolicy:
+    age_recipient: str
+    gpg_key_id: str
+    expected_fingerprint: str
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def connect_db(db_path: Path = DB_PATH) -> sqlite3.Connection:
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(db_path)
+    conn.execute("PRAGMA journal_mode = WAL;")
+    conn.execute("PRAGMA foreign_keys = ON;")
+    conn.execute("PRAGMA synchronous = NORMAL;")
+    conn.execute("PRAGMA busy_timeout = 5000;")
+    return conn
+
+
+def init_pipeline_db(db_path: Path = DB_PATH) -> None:
+    with connect_db(db_path) as conn:
+        conn.executescript(SCHEMA_SQL)
+        conn.commit()
+
+
+def append_chain(conn: sqlite3.Connection, stage: str, action: str, detail: str) -> str:
+    row = conn.execute(
+        "SELECT chain_hash FROM audit_chain ORDER BY seq_id DESC LIMIT 1"
+    ).fetchone()
+    prev_hash = row[0] if row else GENESIS_HASH
+    chain_hash = hashlib.sha256(
+        f"{prev_hash}|{stage}|{action}|{detail}".encode("utf-8")
+    ).hexdigest()
+    conn.execute(
+        """
+        INSERT INTO audit_chain (stage, action, detail, prev_hash, chain_hash)
+        VALUES (?, ?, ?, ?, ?)
+        """,
+        (stage, action, detail, prev_hash, chain_hash),
+    )
+    return chain_hash
+
+
+def verify_gpg_pinned(file_path: Path, sig_path: Path, expected_fp: str) -> bool:
+    if not file_path.exists() or not sig_path.exists():
+        return False
+    proc = subprocess.run(
+        ["gpg", "--batch", "--no-tty", "--status-fd", "1", "--verify", str(sig_path), str(file_path)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return False
+    target = expected_fp.replace(" ", "").upper()
+    for line in proc.stdout.splitlines():
+        if line.startswith("[GNUPG:] VALIDSIG "):
+            fps = {tok.upper() for tok in line.split()[2:] if len(tok) >= 40}
+            if target in fps:
+                return True
+    return False
+
+
+def sync_ingress_mirrors(db_path: Path = DB_PATH) -> int:
+    """One-way-in read-only sync from GitHub accounts into local mirrors."""
+    init_pipeline_db(db_path)
+    MIRRORS_DIR.mkdir(parents=True, exist_ok=True)
+    synced = 0
+
+    with connect_db(db_path) as conn:
+        for acct in ACCOUNTS:
+            acct_dir = MIRRORS_DIR / acct
+            acct_dir.mkdir(parents=True, exist_ok=True)
+            for repo in PIPELINE_REPOS:
+                check = subprocess.run(
+                    ["gh", "repo", "view", f"{acct}/{repo}", "--json", "name"],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                if check.returncode != 0:
+                    continue
+
+                target = acct_dir / repo
+                if (target / ".git").exists():
+                    subprocess.run(
+                        ["git", "-C", str(target), "fetch", "--all", "--prune"],
+                        check=True,
+                    )
+                else:
+                    subprocess.run(
+                        ["gh", "repo", "clone", f"{acct}/{repo}", str(target)],
+                        check=True,
+                    )
+
+                # Disable push URLs on local mirror to enforce no-way-out policy
+                subprocess.run(
+                    ["git", "-C", str(target), "remote", "set-url", "--push", "origin", "NO_WAY_OUT_DISABLED"],
+                    check=True,
+                )
+                head = subprocess.check_output(
+                    ["git", "-C", str(target), "rev-parse", "HEAD"],
+                    text=True,
+                ).strip()
+
+                conn.execute(
+                    """
+                    INSERT INTO pipeline_repos (github_account, repo_name, head_commit, mirror_path)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT(github_account, repo_name) DO UPDATE SET
+                        head_commit = excluded.head_commit,
+                        mirror_path = excluded.mirror_path,
+                        synced_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+                    """,
+                    (acct, repo, head, str(target.resolve())),
+                )
+                append_chain(conn, "INGRESS", "MIRROR_SYNC", f"{acct}/{repo}@{head[:12]}")
+                synced += 1
+        conn.commit()
+    return synced
+
+
+def seal_to_vault(policy: PipelinePolicy, db_path: Path = DB_PATH) -> Path:
+    """Create atomic VACUUM INTO snapshot, deterministic .tar.zst, age encryption, and detached GPG signature."""
+    init_pipeline_db(db_path)
+    STAGING_DIR.mkdir(parents=True, exist_ok=True)
+    VAULT_DIR.mkdir(parents=True, exist_ok=True)
+
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    staged_db = STAGING_DIR / f"adpbetty_{stamp}.db"
+    staged_db.unlink(missing_ok=True)
+
+    with sqlite3.connect(db_path) as src:
+        src.execute("VACUUM INTO ?", (str(staged_db),))
+
+    with sqlite3.connect(f"file:{staged_db}?mode=ro", uri=True) as ro:
+        repo_rows = ro.execute(
+            "SELECT github_account, repo_name, head_commit FROM pipeline_repos ORDER BY github_account, repo_name"
+        ).fetchall()
+        chain_head = ro.execute(
+            "SELECT chain_hash FROM audit_chain ORDER BY seq_id DESC LIMIT 1"
+        ).fetchone()
+
+    manifest = {
+        "platform": "adpBetty",
+        "topology": "one_way_in_no_way_out",
+        "generated_utc": datetime.now(timezone.utc).isoformat(),
+        "marital_status": "unmarried",
+        "active_beneficiaries": [],
+        "audit_chain_head": chain_head[0] if chain_head else GENESIS_HASH,
+        "snapshot_db_sha256": sha256_file(staged_db),
+        "repositories": [
+            {"account": a, "repo": r, "head_commit": h} for a, r, h in repo_rows
+        ],
+    }
+
+    staged_manifest = STAGING_DIR / f"adpbetty_manifest_{stamp}.json"
+    staged_manifest.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+
+    staged_tar = STAGING_DIR / f"adpbetty_vault_{stamp}.tar"
+    with tarfile.open(staged_tar, "w") as tar:
+        for item in sorted([staged_db, staged_manifest], key=lambda p: p.name):
+            info = tar.gettarinfo(str(item), arcname=item.name)
+            info.uid = 0
+            info.gid = 0
+            info.uname = "root"
+            info.gname = "root"
+            info.mtime = 0
+            with item.open("rb") as fh:
+                tar.addfile(info, fh)
+
+    staged_zst = STAGING_DIR / f"adpbetty_vault_{stamp}.tar.zst"
+    subprocess.run(["zstd", "-19", "--rm", "-f", str(staged_tar), "-o", str(staged_zst)], check=True)
+
+    staged_age = STAGING_DIR / f"adpbetty_vault_{stamp}.tar.zst.age"
+    subprocess.run(["age", "-r", policy.age_recipient, "-o", str(staged_age), str(staged_zst)], check=True)
+    staged_zst.unlink()
+
+    age_digest = sha256_file(staged_age)
+    staged_sha = STAGING_DIR / f"adpbetty_vault_{stamp}.tar.zst.age.sha256"
+    staged_sha.write_text(f"{age_digest}  {staged_age.name}\n", encoding="utf-8")
+
+    staged_asc = STAGING_DIR / f"adpbetty_vault_{stamp}.tar.zst.age.asc"
+    subprocess.run(
+        [
+            "gpg",
+            "--batch",
+            "--yes",
+            "--armor",
+            "--detach-sign",
+            "--default-key",
+            policy.gpg_key_id,
+            "--output",
+            str(staged_asc),
+            str(staged_age),
+        ],
+        check=True,
+    )
+
+    if not verify_gpg_pinned(staged_age, staged_asc, policy.expected_fingerprint):
+        raise RuntimeError("Detached GPG signature failed pinned fingerprint verification")
+
+    final_age = VAULT_DIR / staged_age.name
+    final_sha = VAULT_DIR / staged_sha.name
+    final_asc = VAULT_DIR / staged_asc.name
+
+    os.replace(staged_age, final_age)
+    os.replace(staged_sha, final_sha)
+    os.replace(staged_asc, final_asc)
+
+    for locked in (final_age, final_sha, final_asc):
+        os.chmod(locked, 0o400)
+
+    staged_db.unlink(missing_ok=True)
+    staged_manifest.unlink(missing_ok=True)
+
+    with connect_db(db_path) as conn:
+        append_chain(conn, "VAULT", "SEAL_BUNDLE", f"{final_age.name} sha256={age_digest[:16]}")
+        conn.commit()
+
+    return final_age
+
+3. Host Containment & Pre-Push Guardrails (no-way-out Enforcement)
+To make sure nothing in your local adpBetty workspace can leak outbound or be pushed accidentally:
+ * Disable Git Push on Local Mirrors: The pipeline automatically sets git remote set-url --push origin NO_WAY_OUT_DISABLED on every cloned mirror so git push fails immediately.
+ * Global pre-push & pre-commit Hook (~/.git-templates/hooks/pre-push):
+   #!/usr/bin/env bash
+echo "BLOCKED: One-way-in, no-way-out policy active. Outbound git push is disabled." >&2
+exit 1
+
+   Enable it across new clones with chmod +x ~/.git-templates/hooks/pre-push && git config --global init.templateDir ~/.git-templates.
+ * UFW Default-Deny Egress Containment (Linux):
+   sudo ufw default deny incoming
+sudo ufw default deny outgoing
+# Allow only loopback and DNS/HTTPS when you intentionally run ingress mirror sync
+sudo ufw allow out on lo
+sudo ufw enable
+
+ * Immutable Vault Lock: After seal_to_vault() finishes, lock the sealed artifacts with sudo chattr +i ~/adpbetty-workspace/vault/* so they cannot be modified or deleted.
+proc.returncodecheck.returncode1.no#!/usr/bin/env python3
+from __future__ import annotations
+
+import hashlib
+import os
+import sqlite3
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Iterable
+
+GENESIS_HASH = "0" * 64
+DEFAULT_DB_PATH = Path.home() / "adpbetty-workspace" / "ledger" / "adpbetty_custody.db"
+DEFAULT_STAGING_DIR = Path.home() / "adpbetty-workspace" / ".staging"
+DEFAULT_METRICS_PATH = (
+    Path.home() / "adpbetty-workspace" / "metrics" / "adpbetty.prom"
+)
+
+
+@dataclass(frozen=True)
+class PipelineMetricsSnapshot:
+    generated_epoch: float
+    generated_utc: str
+    chain_valid: bool
+    chain_length: int
+    chain_head_hash: str
+    synced_repos_total: int
+    sealed_assets_total: int
+    sealed_bundles_total: int
+    accounts_repos: tuple[tuple[str, int], ...]
+    db_size_bytes: int
+
+
+def _escape_label_value(value: str) -> str:
+    """Escape label values per the OpenMetrics specification."""
+    return (
+        value.replace("\\", "\\\\")
+        .replace("\n", "\\n")
+        .replace('"', '\\"')
+    )
+
+
+def compute_chain_hash(prev_hash: str, stage: str, action: str, detail: str) -> str:
+    payload = f"{prev_hash}|{stage}|{action}|{detail}".encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
+
+
+def verify_audit_chain_ro(conn: sqlite3.Connection) -> tuple[bool, int, str]:
+    """Verify hash chain continuity across audit_chain using a read-only connection."""
+    rows = conn.execute(
+        """
+        SELECT seq_id, stage, action, detail, prev_hash, chain_hash
+        FROM audit_chain
+        ORDER BY seq_id ASC
+        """
+    ).fetchall()
+
+    expected_prev = GENESIS_HASH
+    head_hash = GENESIS_HASH
+
+    for _, stage, action, detail, prev_hash, chain_hash in rows:
+        if prev_hash != expected_prev:
+            return False, len(rows), head_hash
+        recomputed = compute_chain_hash(prev_hash, stage, action, detail)
+        if recomputed != chain_hash:
+            return False, len(rows), head_hash
+        expected_prev = chain_hash
+        head_hash = chain_hash
+
+    return True, len(rows), head_hash
+
+
+def collect_pipeline_metrics(db_path: Path = DEFAULT_DB_PATH) -> PipelineMetricsSnapshot:
+    """Collect counts and hash-chain integrity status from the SQLite WAL ledger."""
+    now = datetime.now(timezone.utc)
+    if not db_path.exists():
+        return PipelineMetricsSnapshot(
+            generated_epoch=now.timestamp(),
+            generated_utc=now.isoformat(),
+            chain_valid=False,
+            chain_length=0,
+            chain_head_hash=GENESIS_HASH,
+            synced_repos_total=0,
+            sealed_assets_total=0,
+            sealed_bundles_total=0,
+            accounts_repos=(),
+            db_size_bytes=0,
+        )
+
+    db_size_bytes = int(db_path.stat().st_size)
+
+    with sqlite3.connect(f"file:{db_path}?mode=ro", uri=True) as conn:
+        conn.execute("PRAGMA busy_timeout = 5000;")
+
+        existing_tables = {
+            row[0]
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            ).fetchall()
+        }
+
+        if "audit_chain" in existing_tables:
+            chain_valid, chain_length, chain_head = verify_audit_chain_ro(conn)
+            sealed_bundles_total = int(
+                conn.execute(
+                    "SELECT COUNT(*) FROM audit_chain WHERE action = 'SEAL_BUNDLE'"
+                ).fetchone()[0]
+            )
+        else:
+            chain_valid, chain_length, chain_head = False, 0, GENESIS_HASH
+            sealed_bundles_total = 0
+
+        if "pipeline_repos" in existing_tables:
+            synced_repos_total = int(
+                conn.execute("SELECT COUNT(*) FROM pipeline_repos").fetchone()[0]
+            )
+            account_rows = conn.execute(
+                """
+                SELECT github_account, COUNT(*)
+                FROM pipeline_repos
+                GROUP BY github_account
+                ORDER BY github_account ASC
+                """
+            ).fetchall()
+            accounts_repos = tuple((str(a), int(c)) for a, c in account_rows)
+        else:
+            synced_repos_total = 0
+            accounts_repos = ()
+
+        if "sealed_assets" in existing_tables:
+            sealed_assets_total = int(
+                conn.execute("SELECT COUNT(*) FROM sealed_assets").fetchone()[0]
+            )
+        else:
+            sealed_assets_total = 0
+
+    return PipelineMetricsSnapshot(
+        generated_epoch=now.timestamp(),
+        generated_utc=now.isoformat(),
+        chain_valid=chain_valid,
+        chain_length=chain_length,
+        chain_head_hash=chain_head,
+        synced_repos_total=synced_repos_total,
+        sealed_assets_total=sealed_assets_total,
+        sealed_bundles_total=sealed_bundles_total,
+        accounts_repos=accounts_repos,
+        db_size_bytes=db_size_bytes,
+    )
+
+
+def render_openmetrics(snapshot: PipelineMetricsSnapshot) -> str:
+    """Render metrics in OpenMetrics 1.0 text exposition format."""
+    chain_info_labels = (
+        f'chain_head_prefix="{_escape_label_value(snapshot.chain_head_hash[:16])}",'
+        f'valid="{str(snapshot.chain_valid).lower()}"'
+    )
+    lines: list[str] = [
+        "# TYPE adpbetty_audit_chain_valid gauge",
+        "# UNIT adpbetty_audit_chain_valid ",
+        "# HELP adpbetty_audit_chain_valid Whether the append-only audit hash chain verifies without breaks (1=valid, 0=invalid).",
+        f"adpbetty_audit_chain_valid {1 if snapshot.chain_valid else 0}",
+        "# TYPE adpbetty_audit_chain_events gauge",
+        "# UNIT adpbetty_audit_chain_events ",
+        "# HELP adpbetty_audit_chain_events Total number of entries in the audit_chain table.",
+        f"adpbetty_audit_chain_events {snapshot.chain_length}",
+        "# TYPE adpbetty_audit_chain_info info",
+        "# UNIT adpbetty_audit_chain_info ",
+        "# HELP adpbetty_audit_chain_info Metadata for the current audit chain head.",
+        f"adpbetty_audit_chain_info{{{chain_info_labels}}} 1",
+        "# TYPE adpbetty_pipeline_synced_repos gauge",
+        "# UNIT adpbetty_pipeline_synced_repos ",
+        "# HELP adpbetty_pipeline_synced_repos Total repositories synced into local mirrors across accounts.",
+        f"adpbetty_pipeline_synced_repos {snapshot.synced_repos_total}",
+        "# TYPE adpbetty_pipeline_account_repos gauge",
+        "# UNIT adpbetty_pipeline_account_repos ",
+        "# HELP adpbetty_pipeline_account_repos Repositories tracked per GitHub account.",
+    ]
+
+    for account, count in snapshot.accounts_repos:
+        safe_acct = _escape_label_value(account)
+        lines.append(f'adpbetty_pipeline_account_repos{{github_account="{safe_acct}"}} {count}')
+
+    lines.extend(
+        [
+            "# TYPE adpbetty_vault_sealed_assets gauge",
+            "# UNIT adpbetty_vault_sealed_assets ",
+            "# HELP adpbetty_vault_sealed_assets Number of sealed assets recorded in the custody ledger.",
+            f"adpbetty_vault_sealed_assets {snapshot.sealed_assets_total}",
+            "# TYPE adpbetty_vault_sealed_bundles_total counter",
+            "# UNIT adpbetty_vault_sealed_bundles_total ",
+            "# HELP adpbetty_vault_sealed_bundles_total Total sealed vault bundles built by the pipeline.",
+            f"adpbetty_vault_sealed_bundles_total {snapshot.sealed_bundles_total}",
+            "# TYPE adpbetty_ledger_database_bytes gauge",
+            "# UNIT adpbetty_ledger_database_bytes bytes",
+            "# HELP adpbetty_ledger_database_bytes Size of the SQLite custody database file in bytes.",
+            f"adpbetty_ledger_database_bytes {snapshot.db_size_bytes}",
+            "# TYPE adpbetty_exporter_last_run_timestamp_seconds gauge",
+            "# UNIT adpbetty_exporter_last_run_timestamp_seconds seconds",
+            "# HELP adpbetty_exporter_last_run_timestamp_seconds Unix epoch timestamp when metrics were last exported.",
+            f"adpbetty_exporter_last_run_timestamp_seconds {snapshot.generated_epoch:.3f}",
+            "# EOF",
+            "",
+        ]
+    )
+    return "\n".join(lines)
+
+
+def write_openmetrics_atomic(
+    metrics_path: Path = DEFAULT_METRICS_PATH,
+    staging_dir: Path = DEFAULT_STAGING_DIR,
+    db_path: Path = DEFAULT_DB_PATH,
+    extra_headers: Iterable[str] = (),
+) -> Path:
+    """Stage and atomically replace the OpenMetrics output file."""
+    snapshot = collect_pipeline_metrics(db_path=db_path)
+    body = render_openmetrics(snapshot)
+    if extra_headers:
+        header_block = "\n".join(extra_headers) + "\n"
+        body = header_block + body
+
+    staging_dir.mkdir(parents=True, exist_ok=True)
+    metrics_path.parent.mkdir(parents=True, exist_ok=True)
+
+    staged_file = staging_dir / f".{metrics_path.name}.tmp.{os.getpid()}"
+    staged_file.write_text(body, encoding="utf-8")
+    os.chmod(staged_file, 0o644)
+    os.replace(staged_file, metrics_path)
+    return metrics_path
+
+
+if __name__ == "__main__":
+    out = write_openmetrics_atomic()
+    print(f"Wrote OpenMetrics snapshot to {out}")
+# TYPE adpbetty_audit_chain_valid gauge
+# UNIT adpbetty_audit_chain_valid 
+# HELP adpbetty_audit_chain_valid Whether the append-only audit hash chain verifies without breaks (1=valid, 0=invalid).
+adpbetty_audit_chain_valid 1
+# TYPE adpbetty_audit_chain_events gauge
+# UNIT adpbetty_audit_chain_events 
+# HELP adpbetty_audit_chain_events Total number of entries in the audit_chain table.
+adpbetty_audit_chain_events 14
+# TYPE adpbetty_audit_chain_info info
+# UNIT adpbetty_audit_chain_info 
+# HELP adpbetty_audit_chain_info Metadata for the current audit chain head.
+adpbetty_audit_chain_info{chain_head_prefix="9f3b8c2a10d4e7b1",valid="true"} 1
+# TYPE adpbetty_pipeline_synced_repos gauge
+# UNIT adpbetty_pipeline_synced_repos 
+# HELP adpbetty_pipeline_synced_repos Total repositories synced into local mirrors across accounts.
+adpbetty_pipeline_synced_repos 8
+# TYPE adpbetty_pipeline_account_repos gauge
+# UNIT adpbetty_pipeline_account_repos 
+# HELP adpbetty_pipeline_account_repos Repositories tracked per GitHub account.
+adpbetty_pipeline_account_repos{github_account="adpsnake7-beep"} 2
+adpbetty_pipeline_account_repos{github_account="re1Lucky365"} 6
+# TYPE adpbetty_vault_sealed_assets gauge
+# UNIT adpbetty_vault_sealed_assets 
+# HELP adpbetty_vault_sealed_assets Number of sealed assets recorded in the custody ledger.
+adpbetty_vault_sealed_assets 1
+# TYPE adpbetty_vault_sealed_bundles_total counter
+# UNIT adpbetty_vault_sealed_bundles_total 
+# HELP adpbetty_vault_sealed_bundles_total Total sealed vault bundles built by the pipeline.
+adpbetty_vault_sealed_bundles_total 3
+# TYPE adpbetty_ledger_database_bytes gauge
+# UNIT adpbetty_ledger_database_bytes bytes
+# HELP adpbetty_ledger_database_bytes Size of the SQLite custody database file in bytes.
+adpbetty_ledger_database_bytes 40960
+# TYPE adpbetty_exporter_last_run_timestamp_seconds gauge
+# UNIT adpbetty_exporter_last_run_timestamp_seconds seconds
+# HELP adpbetty_exporter_last_run_timestamp_seconds Unix epoch timestamp when metrics were last exported.
+adpbetty_exporter_last_run_timestamp_seconds 1796220780.125
+# EOF
+3#!/usr/bin/env python3
+from __future__ import annotations
+
+import hashlib
+import os
+import sqlite3
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Iterable
+
+GENESIS_HASH = "0" * 64
+DEFAULT_DB_PATH = Path.home() / "adpbetty-workspace" / "ledger" / "adpbetty_custody.db"
+DEFAULT_STAGING_DIR = Path.home() / "adpbetty-workspace" / ".staging"
+DEFAULT_METRICS_PATH = (
+    Path.home() / "adpbetty-workspace" / "metrics" / "adpbetty.prom"
+)
+
+
+@dataclass(frozen=True)
+class PipelineMetricsSnapshot:
+    generated_epoch: float
+    generated_utc: str
+    chain_valid: bool
+    chain_length: int
+    chain_head_hash: str
+    synced_repos_total: int
+    sealed_assets_total: int
+    sealed_bundles_total: int
+    accounts_repos: tuple[tuple[str, int], ...]
+    db_size_bytes: int
+
+
+def _escape_label_value(value: str) -> str:
+    """Escape label values per the OpenMetrics specification."""
+    return (
+        value.replace("\\", "\\\\")
+        .replace("\n", "\\n")
+        .replace('"', '\\"')
+    )
+
+
+def compute_chain_hash(prev_hash: str, stage: str, action: str, detail: str) -> str:
+    payload = f"{prev_hash}|{stage}|{action}|{detail}".encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
+
+
+def verify_audit_chain_ro(conn: sqlite3.Connection) -> tuple[bool, int, str]:
+    """Verify hash chain continuity across audit_chain using a read-only connection."""
+    rows = conn.execute(
+        """
+        SELECT seq_id, stage, action, detail, prev_hash, chain_hash
+        FROM audit_chain
+        ORDER BY seq_id ASC
+        """
+    ).fetchall()
+
+    expected_prev = GENESIS_HASH
+    head_hash = GENESIS_HASH
+
+    for _, stage, action, detail, prev_hash, chain_hash in rows:
+        if prev_hash != expected_prev:
+            return False, len(rows), head_hash
+        recomputed = compute_chain_hash(prev_hash, stage, action, detail)
+        if recomputed != chain_hash:
+            return False, len(rows), head_hash
+        expected_prev = chain_hash
+        head_hash = chain_hash
+
+    return True, len(rows), head_hash
+
+
+def collect_pipeline_metrics(db_path: Path = DEFAULT_DB_PATH) -> PipelineMetricsSnapshot:
+    """Collect counts and hash-chain integrity status from the SQLite WAL ledger."""
+    now = datetime.now(timezone.utc)
+    if not db_path.exists():
+        return PipelineMetricsSnapshot(
+            generated_epoch=now.timestamp(),
+            generated_utc=now.isoformat(),
+            chain_valid=False,
+            chain_length=0,
+            chain_head_hash=GENESIS_HASH,
+            synced_repos_total=0,
+            sealed_assets_total=0,
+            sealed_bundles_total=0,
+            accounts_repos=(),
+            db_size_bytes=0,
+        )
+
+    db_size_bytes = int(db_path.stat().st_size)
+
+    with sqlite3.connect(f"file:{db_path}?mode=ro", uri=True) as conn:
+        conn.execute("PRAGMA busy_timeout = 5000;")
+
+        existing_tables = {
+            row[0]
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            ).fetchall()
+        }
+
+        if "audit_chain" in existing_tables:
+            chain_valid, chain_length, chain_head = verify_audit_chain_ro(conn)
+            sealed_bundles_total = int(
+                conn.execute(
+                    "SELECT COUNT(*) FROM audit_chain WHERE action = 'SEAL_BUNDLE'"
+                ).fetchone()[0]
+            )
+        else:
+            chain_valid, chain_length, chain_head = False, 0, GENESIS_HASH
+            sealed_bundles_total = 0
+
+        if "pipeline_repos" in existing_tables:
+            synced_repos_total = int(
+                conn.execute("SELECT COUNT(*) FROM pipeline_repos").fetchone()[0]
+            )
+            account_rows = conn.execute(
+                """
+                SELECT github_account, COUNT(*)
+                FROM pipeline_repos
+                GROUP BY github_account
+                ORDER BY github_account ASC
+                """
+            ).fetchall()
+            accounts_repos = tuple((str(a), int(c)) for a, c in account_rows)
+        else:
+            synced_repos_total = 0
+            accounts_repos = ()
+
+        if "sealed_assets" in existing_tables:
+            sealed_assets_total = int(
+                conn.execute("SELECT COUNT(*) FROM sealed_assets").fetchone()[0]
+            )
+        else:
+            sealed_assets_total = 0
+
+    return PipelineMetricsSnapshot(
+        generated_epoch=now.timestamp(),
+        generated_utc=now.isoformat(),
+        chain_valid=chain_valid,
+        chain_length=chain_length,
+        chain_head_hash=chain_head,
+        synced_repos_total=synced_repos_total,
+        sealed_assets_total=sealed_assets_total,
+        sealed_bundles_total=sealed_bundles_total,
+        accounts_repos=accounts_repos,
+        db_size_bytes=db_size_bytes,
+    )
+
+
+def render_openmetrics(snapshot: PipelineMetricsSnapshot) -> str:
+    """Render metrics in OpenMetrics 1.0 text exposition format."""
+    chain_info_labels = (
+        f'chain_head_prefix="{_escape_label_value(snapshot.chain_head_hash[:16])}",'
+        f'valid="{str(snapshot.chain_valid).lower()}"'
+    )
+    lines: list[str] = [
+        "# TYPE adpbetty_audit_chain_valid gauge",
+        "# UNIT adpbetty_audit_chain_valid ",
+        "# HELP adpbetty_audit_chain_valid Whether the append-only audit hash chain verifies without breaks (1=valid, 0=invalid).",
+        f"adpbetty_audit_chain_valid {1 if snapshot.chain_valid else 0}",
+        "# TYPE adpbetty_audit_chain_events gauge",
+        "# UNIT adpbetty_audit_chain_events ",
+        "# HELP adpbetty_audit_chain_events Total number of entries in the audit_chain table.",
+        f"adpbetty_audit_chain_events {snapshot.chain_length}",
+        "# TYPE adpbetty_audit_chain_info info",
+        "# UNIT adpbetty_audit_chain_info ",
+        "# HELP adpbetty_audit_chain_info Metadata for the current audit chain head.",
+        f"adpbetty_audit_chain_info{{{chain_info_labels}}} 1",
+        "# TYPE adpbetty_pipeline_synced_repos gauge",
+        "# UNIT adpbetty_pipeline_synced_repos ",
+        "# HELP adpbetty_pipeline_synced_repos Total repositories synced into local mirrors across accounts.",
+        f"adpbetty_pipeline_synced_repos {snapshot.synced_repos_total}",
+        "# TYPE adpbetty_pipeline_account_repos gauge",
+        "# UNIT adpbetty_pipeline_account_repos ",
+        "# HELP adpbetty_pipeline_account_repos Repositories tracked per GitHub account.",
+    ]
+
+    for account, count in snapshot.accounts_repos:
+        safe_acct = _escape_label_value(account)
+        lines.append(f'adpbetty_pipeline_account_repos{{github_account="{safe_acct}"}} {count}')
+
+    lines.extend(
+        [
+            "# TYPE adpbetty_vault_sealed_assets gauge",
+            "# UNIT adpbetty_vault_sealed_assets ",
+            "# HELP adpbetty_vault_sealed_assets Number of sealed assets recorded in the custody ledger.",
+            f"adpbetty_vault_sealed_assets {snapshot.sealed_assets_total}",
+            "# TYPE adpbetty_vault_sealed_bundles_total counter",
+            "# UNIT adpbetty_vault_sealed_bundles_total ",
+            "# HELP adpbetty_vault_sealed_bundles_total Total sealed vault bundles built by the pipeline.",
+            f"adpbetty_vault_sealed_bundles_total {snapshot.sealed_bundles_total}",
+            "# TYPE adpbetty_ledger_database_bytes gauge",
+            "# UNIT adpbetty_ledger_database_bytes bytes",
+            "# HELP adpbetty_ledger_database_bytes Size of the SQLite custody database file in bytes.",
+            f"adpbetty_ledger_database_bytes {snapshot.db_size_bytes}",
+            "# TYPE adpbetty_exporter_last_run_timestamp_seconds gauge",
+            "# UNIT adpbetty_exporter_last_run_timestamp_seconds seconds",
+            "# HELP adpbetty_exporter_last_run_timestamp_seconds Unix epoch timestamp when metrics were last exported.",
+            f"adpbetty_exporter_last_run_timestamp_seconds {snapshot.generated_epoch:.3f}",
+            "# EOF",
+            "",
+        ]
+    )
+    return "\n".join(lines)
+
+
+def write_openmetrics_atomic(
+    metrics_path: Path = DEFAULT_METRICS_PATH,
+    staging_dir: Path = DEFAULT_STAGING_DIR,
+    db_path: Path = DEFAULT_DB_PATH,
+    extra_headers: Iterable[str] = (),
+) -> Path:
+    """Stage and atomically replace the OpenMetrics output file."""
+    snapshot = collect_pipeline_metrics(db_path=db_path)
+    body = render_openmetrics(snapshot)
+    if extra_headers:
+        header_block = "\n".join(extra_headers) + "\n"
+        body = header_block + body
+
+    staging_dir.mkdir(parents=True, exist_ok=True)
+    metrics_path.parent.mkdir(parents=True, exist_ok=True)
+
+    staged_file = staging_dir / f".{metrics_path.name}.tmp.{os.getpid()}"
+    staged_file.write_text(body, encoding="utf-8")
+    os.chmod(staged_file, 0o644)
+    os.replace(staged_file, metrics_path)
+    return metrics_path
+
+
+if __name__ == "__main__":
+    out = write_openmetrics_atomic()
+    print(f"Wrote OpenMetrics snapshot to {out}")
+# TYPE adpbetty_audit_chain_valid gauge
+# UNIT adpbetty_audit_chain_valid 
+# HELP adpbetty_audit_chain_valid Whether the append-only audit hash chain verifies without breaks (1=valid, 0=invalid).
+adpbetty_audit_chain_valid 1
+# TYPE adpbetty_audit_chain_events gauge
+# UNIT adpbetty_audit_chain_events 
+# HELP adpbetty_audit_chain_events Total number of entries in the audit_chain table.
+adpbetty_audit_chain_events 14
+# TYPE adpbetty_audit_chain_info info
+# UNIT adpbetty_audit_chain_info 
+# HELP adpbetty_audit_chain_info Metadata for the current audit chain head.
+adpbetty_audit_chain_info{chain_head_prefix="9f3b8c2a10d4e7b1",valid="true"} 1
+# TYPE adpbetty_pipeline_synced_repos gauge
+# UNIT adpbetty_pipeline_synced_repos 
+# HELP adpbetty_pipeline_synced_repos Total repositories synced into local mirrors across accounts.
+adpbetty_pipeline_synced_repos 8
+# TYPE adpbetty_pipeline_account_repos gauge
+# UNIT adpbetty_pipeline_account_repos 
+# HELP adpbetty_pipeline_account_repos Repositories tracked per GitHub account.
+adpbetty_pipeline_account_repos{github_account="adpsnake7-beep"} 2
+adpbetty_pipeline_account_repos{github_account="re1Lucky365"} 6
+# TYPE adpbetty_vault_sealed_assets gauge
+# UNIT adpbetty_vault_sealed_assets 
+# HELP adpbetty_vault_sealed_assets Number of sealed assets recorded in the custody ledger.
+adpbetty_vault_sealed_assets 1
+# TYPE adpbetty_vault_sealed_bundles_total counter
+# UNIT adpbetty_vault_sealed_bundles_total 
+# HELP adpbetty_vault_sealed_bundles_total Total sealed vault bundles built by the pipeline.
+adpbetty_vault_sealed_bundles_total 3
+# TYPE adpbetty_ledger_database_bytes gauge
+# UNIT adpbetty_ledger_database_bytes bytes
+# HELP adpbetty_ledger_database_bytes Size of the SQLite custody database file in bytes.
+adpbetty_ledger_database_bytes 40960
+# TYPE adpbetty_exporter_last_run_timestamp_seconds gauge
+# UNIT adpbetty_exporter_last_run_timestamp_seconds seconds
+# HELP adpbetty_exporter_last_run_timestamp_seconds Unix epoch timestamp when metrics were last exported.
+adpbetty_exporter_last_run_timestamp_seconds 1796220780.125
+# EOF
+2import hashlib
+import sqlite3
+from pathlib import Path
+
+GENESIS_HASH = "0" * 64
+
+
+def _append_audit(conn: sqlite3.Connection, stage: str, action: str, detail: str) -> None:
+    row = conn.execute(
+        "SELECT chain_hash FROM audit_chain ORDER BY seq_id DESC LIMIT 1"
+    ).fetchone()
+    prev_hash = row[0] if row else GENESIS_HASH
+    chain_hash = hashlib.sha256(
+        f"{prev_hash}|{stage}|{action}|{detail}".encode("utf-8")
+    ).hexdigest()
+    conn.execute(
+        """
+        INSERT INTO audit_chain (stage, action, detail, prev_hash, chain_hash)
+        VALUES (?, ?, ?, ?, ?)
+        """,
+        (stage, action, detail, prev_hash, chain_hash),
+    )
+
+
+def scrub_relationship_label(db_path: Path, name_token: str) -> int:
+    """Remove matching rows from sealed_assets and append an immutable audit event."""
+    pattern = f"%{name_token.strip().lower()}%"
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("PRAGMA journal_mode = WAL;")
+        conn.execute("PRAGMA foreign_keys = ON;")
+        conn.execute("PRAGMA busy_timeout = 5000;")
+
+        tables = {
+            row[0]
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            ).fetchall()
+        }
+        removed = 0
+        if "sealed_assets" in tables:
+            cur = conn.execute(
+                """
+                DELETE FROM sealed_assets
+                WHERE lower(label) LIKE ? OR lower(source_scope) LIKE ?
+                """,
+                (pattern, pattern),
+            )
+            removed = cur.rowcount
+
+        if "audit_chain" in tables:
+            _append_audit(
+                conn,
+                "CLEANUP",
+                "SCRUB_METADATA_LABEL",
+                f"token={name_token.strip()} removed_rows={removed}",
+            )
+
+        conn.commit()
+    return removed
+#!/usr/bin/env python3
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import sqlite3
+import sys
+from pathlib import Path
+
+GENESIS_HASH = "0" * 64
+DEFAULT_WORKSPACE = Path.home() / "adpbetty-workspace"
+DEFAULT_DB_PATH = DEFAULT_WORKSPACE / "ledger" / "adpbetty_custody.db"
+DEFAULT_ARTIFACT_DIRS = (
+    DEFAULT_WORKSPACE / "vault",
+    DEFAULT_WORKSPACE / "outbox",
+)
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(65536), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def compute_chain_hash(prev_hash: str, stage: str, action: str, detail: str) -> str:
+    material = f"{prev_hash}|{stage}|{action}|{detail}".encode("utf-8")
+    return hashlib.sha256(material).hexdigest()
+
+
+def check_sqlite_integrity(db_path: Path) -> tuple[bool, list[str]]:
+    if not db_path.exists():
+        return False, [f"Database file not found: {db_path}"]
+
+    with sqlite3.connect(f"file:{db_path}?mode=ro", uri=True) as conn:
+        conn.execute("PRAGMA busy_timeout = 5000;")
+        rows = conn.execute("PRAGMA integrity_check;").fetchall()
+
+    messages = [str(r[0]) for r in rows]
+    ok = len(messages) == 1 and messages[0].lower() == "ok"
+    return ok, messages
+
+
+def check_audit_chain(db_path: Path) -> tuple[bool, int, str, list[str]]:
+    errors: list[str] = []
+    if not db_path.exists():
+        return False, 0, GENESIS_HASH, [f"Database file not found: {db_path}"]
+
+    with sqlite3.connect(f"file:{db_path}?mode=ro", uri=True) as conn:
+        conn.execute("PRAGMA busy_timeout = 5000;")
+        table_exists = (
+            conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'audit_chain'"
+            ).fetchone()
+            is not None
+        )
+        if not table_exists:
+            return False, 0, GENESIS_HASH, ["Table 'audit_chain' is missing"]
+
+        rows = conn.execute(
+            """
+            SELECT seq_id, stage, action, detail, prev_hash, chain_hash
+            FROM audit_chain
+            ORDER BY seq_id ASC
+            """
+        ).fetchall()
+
+    expected_prev = GENESIS_HASH
+    head_hash = GENESIS_HASH
+
+    for seq_id, stage, action, detail, prev_hash, chain_hash in rows:
+        if prev_hash != expected_prev:
+            errors.append(
+                f"seq_id={seq_id}: prev_hash mismatch (expected {expected_prev[:12]}..., got {str(prev_hash)[:12]}...)"
+            )
+        recomputed = compute_chain_hash(
+            str(prev_hash), str(stage), str(action), str(detail)
+        )
+        if recomputed != chain_hash:
+            errors.append(
+                f"seq_id={seq_id}: chain_hash mismatch (expected {recomputed[:12]}..., got {str(chain_hash)[:12]}...)"
+            )
+        expected_prev = str(chain_hash)
+        head_hash = str(chain_hash)
+
+    return len(errors) == 0, len(rows), head_hash, errors
+
+
+def _parse_checksum_line(line: str) -> tuple[str, str] | None:
+    stripped = line.strip()
+    if not stripped or stripped.startswith("#"):
+        return None
+    # Standard sha256sum format: "<64-hex>  <filename>" or "<64-hex> *<filename>"
+    if len(stripped) < 67:
+        return None
+    digest = stripped[:64].lower()
+    sep = stripped[64:66]
+    if sep not in ("  ", " *"):
+        return None
+    target_name = stripped[66:].strip()
+    if not target_name:
+        return None
+    return digest, target_name
+
+
+def check_sha256_manifests(artifact_dirs: list[Path]) -> tuple[bool, int, list[str]]:
+    errors: list[str] = []
+    verified_files = 0
+    manifest_files: list[Path] = []
+
+    for directory in artifact_dirs:
+        if directory.exists() and directory.is_dir():
+            manifest_files.extend(sorted(directory.glob("*.sha256")))
+
+    for manifest in manifest_files:
+        base_dir = manifest.parent.resolve()
+        lines = manifest.read_text(encoding="utf-8").splitlines()
+        if not lines:
+            errors.append(f"{manifest}: empty checksum manifest")
+            continue
+
+        for line_no, line in enumerate(lines, start=1):
+            parsed = _parse_checksum_line(line)
+            if parsed is None:
+                errors.append(f"{manifest}:{line_no}: malformed checksum line")
+                continue
+
+            expected_hex, rel_target = parsed
+            target_path = (base_dir / rel_target).resolve()
+
+            if base_dir not in target_path.parents:
+                errors.append(
+                    f"{manifest}:{line_no}: path escapes directory ({rel_target})"
+                )
+                continue
+
+            if not target_path.exists() or not target_path.is_file():
+                errors.append(
+                    f"{manifest}:{line_no}: missing target file ({target_path.name})"
+                )
+                continue
+
+            actual_hex = sha256_file(target_path)
+            if actual_hex != expected_hex:
+                errors.append(
+                    f"{manifest}:{line_no}: SHA-256 mismatch for {target_path.name} "
+                    f"(expected {expected_hex[:12]}..., got {actual_hex[:12]}...)"
+                )
+                continue
+
+            verified_files += 1
+
+    return len(errors) == 0, verified_files, errors
+
+
+def run_verification(
+    db_path: Path,
+    artifact_dirs: list[Path],
+    as_json: bool = False,
+) -> int:
+    db_ok, db_msgs = check_sqlite_integrity(db_path)
+    chain_ok, chain_len, chain_head, chain_errs = check_audit_chain(db_path)
+    sha_ok, sha_count, sha_errs = check_sha256_manifests(artifact_dirs)
+
+    overall_ok = db_ok and chain_ok and sha_ok
+    report = {
+        "overall_status": "PASS" if overall_ok else "FAIL",
+        "database": {
+            "path": str(db_path),
+            "integrity_ok": db_ok,
+            "messages": db_msgs,
+        },
+        "audit_chain": {
+            "chain_ok": chain_ok,
+            "event_count": chain_len,
+            "head_hash": chain_head,
+            "errors": chain_errs,
+        },
+        "sha256_manifests": {
+            "checksums_ok": sha_ok,
+            "verified_files": sha_count,
+            "checked_dirs": [str(d) for d in artifact_dirs],
+            "errors": sha_errs,
+        },
+    }
+
+    if as_json:
+        print(json.dumps(report, indent=2))
+    else:
+        print(f"SQLite Integrity : {'PASS' if db_ok else 'FAIL'} ({', '.join(db_msgs)})")
+        print(
+            f"Audit Chain      : {'PASS' if chain_ok else 'FAIL'} "
+            f"(events={chain_len}, head={chain_head[:16]}...)"
+        )
+        for err in chain_errs:
+            print(f"  [CHAIN ERR] {err}")
+        print(
+            f"SHA-256 Checksums: {'PASS' if sha_ok else 'FAIL'} "
+            f"(verified_files={sha_count})"
+        )
+        for err in sha_errs:
+            print(f"  [SHA256 ERR] {err}")
+        print(f"OVERALL          : {report['overall_status']}")
+
+    return 0 if overall_ok else 1
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Verify adpbetty_custody.db integrity, audit_chain hashes, and SHA-256 manifests."
+    )
+    parser.add_argument(
+        "--db",
+        type=Path,
+        default=DEFAULT_DB_PATH,
+        help=f"Path to SQLite database (default: {DEFAULT_DB_PATH})",
+    )
+    parser.add_argument(
+        "--dir",
+        type=Path,
+        action="append",
+        dest="dirs",
+        help="Artifact directory containing .sha256 files (may repeat; defaults to vault/ and outbox/)",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Emit machine-readable JSON output",
+    )
+    args = parser.parse_args(argv)
+    dirs = args.dirs if args.dirs else list(DEFAULT_ARTIFACT_DIRS)
+    return run_verification(args.db, dirs, as_json=args.json)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+chmod +x ~/adpbetty-workspace/verify_adpbetty_custody.py
+
+# Human-readable check against ~/adpbetty-workspace
+python3 ~/adpbetty-workspace/verify_adpbetty_custody.py
+
+# JSON report (useful for piping into logs or local scripts)
+python3 ~/adpbetty-workspace/verify_adpbetty_custody.py --json
+custody.py0#!/usr/bin/env python3
+from __future__ import annotations
+
+import hashlib
+import os
+import sqlite3
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Iterable
+
+GENESIS_HASH = "0" * 64
+DEFAULT_WORKSPACE = Path.home() / "adpbetty-workspace"
+DEFAULT_DB_PATH = DEFAULT_WORKSPACE / "ledger" / "adpbetty_custody.db"
+DEFAULT_STAGING_DIR = DEFAULT_WORKSPACE / ".staging"
+DEFAULT_METRICS_PATH = DEFAULT_WORKSPACE / "metrics" / "adpbetty.prom"
+DEFAULT_ARTIFACT_DIRS = (
+    DEFAULT_WORKSPACE / "vault",
+    DEFAULT_WORKSPACE / "outbox",
+)
+
+
+@dataclass(frozen=True)
+class Sha256VerificationResult:
+    run_status: int  # 1 = pass (zero verification errors), 0 = fail
+    verified_artifacts_total: int
+    verification_errors_total: int
+    verified_by_dir: tuple[tuple[str, int], ...]
+
+
+@dataclass(frozen=True)
+class PipelineMetricsSnapshot:
+    generated_epoch: float
+    generated_utc: str
+    chain_valid: bool
+    chain_length: int
+    chain_head_hash: str
+    synced_repos_total: int
+    sealed_assets_total: int
+    sealed_bundles_total: int
+    accounts_repos: tuple[tuple[str, int], ...]
+    db_size_bytes: int
+    sha256_verification: Sha256VerificationResult
+
+
+def _escape_label_value(value: str) -> str:
+    """Escape label values per the OpenMetrics specification."""
+    return (
+        value.replace("\\", "\\\\")
+        .replace("\n", "\\n")
+        .replace('"', '\\"')
+    )
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(65536), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def compute_chain_hash(prev_hash: str, stage: str, action: str, detail: str) -> str:
+    payload = f"{prev_hash}|{stage}|{action}|{detail}".encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
+
+
+def _parse_checksum_line(line: str) -> tuple[str, str] | None:
+    stripped = line.strip()
+    if not stripped or stripped.startswith("#"):
+        return None
+    if len(stripped) < 67:
+        return None
+    digest = stripped[:64].lower()
+    sep = stripped[64:66]
+    if sep not in ("  ", " *"):
+        return None
+    target_name = stripped[66:].strip()
+    if not target_name:
+        return None
+    return digest, target_name
+
+
+def verify_sha256_artifacts(
+    artifact_dirs: Iterable[Path] = DEFAULT_ARTIFACT_DIRS,
+) -> Sha256VerificationResult:
+    """Verify all .sha256 checksum manifests across artifact directories."""
+    total_verified = 0
+    total_errors = 0
+    per_dir_counts: dict[str, int] = {}
+
+    for raw_dir in artifact_dirs:
+        directory = Path(raw_dir)
+        dir_label = directory.name or str(directory)
+        per_dir_counts.setdefault(dir_label, 0)
+
+        if not directory.exists() or not directory.is_dir():
+            continue
+
+        base_dir = directory.resolve()
+        for manifest in sorted(directory.glob("*.sha256")):
+            lines = manifest.read_text(encoding="utf-8").splitlines()
+            if not lines:
+                total_errors += 1
+                continue
+
+            for line in lines:
+                parsed = _parse_checksum_line(line)
+                if parsed is None:
+                    total_errors += 1
+                    continue
+
+                expected_hex, rel_target = parsed
+                target_path = (base_dir / rel_target).resolve()
+
+                if base_dir not in target_path.parents:
+                    total_errors += 1
+                    continue
+
+                if not target_path.exists() or not target_path.is_file():
+                    total_errors += 1
+                    continue
+
+                actual_hex = sha256_file(target_path)
+                if actual_hex != expected_hex:
+                    total_errors += 1
+                    continue
+
+                total_verified += 1
+                per_dir_counts[dir_label] += 1
+
+    run_status = 1 if total_errors == 0 else 0
+    sorted_dirs = tuple(sorted(per_dir_counts.items(), key=lambda item: item[0]))
+    return Sha256VerificationResult(
+        run_status=run_status,
+        verified_artifacts_total=total_verified,
+        verification_errors_total=total_errors,
+        verified_by_dir=sorted_dirs,
+    )
+
+
+def verify_audit_chain_ro(conn: sqlite3.Connection) -> tuple[bool, int, str]:
+    """Verify hash chain continuity across audit_chain using a read-only connection."""
+    rows = conn.execute(
+        """
+        SELECT seq_id, stage, action, detail, prev_hash, chain_hash
+        FROM audit_chain
+        ORDER BY seq_id ASC
+        """
+    ).fetchall()
+
+    expected_prev = GENESIS_HASH
+    head_hash = GENESIS_HASH
+
+    for _, stage, action, detail, prev_hash, chain_hash in rows:
+        if prev_hash != expected_prev:
+            return False, len(rows), head_hash
+        recomputed = compute_chain_hash(prev_hash, stage, action, detail)
+        if recomputed != chain_hash:
+            return False, len(rows), head_hash
+        expected_prev = chain_hash
+        head_hash = chain_hash
+
+    return True, len(rows), head_hash
+
+
+def collect_pipeline_metrics(
+    db_path: Path = DEFAULT_DB_PATH,
+    artifact_dirs: Iterable[Path] = DEFAULT_ARTIFACT_DIRS,
+) -> PipelineMetricsSnapshot:
+    """Collect counts, hash-chain integrity, and SHA-256 artifact verification metrics."""
+    now = datetime.now(timezone.utc)
+    sha_result = verify_sha256_artifacts(artifact_dirs=artifact_dirs)
+
+    if not db_path.exists():
+        return PipelineMetricsSnapshot(
+            generated_epoch=now.timestamp(),
+            generated_utc=now.isoformat(),
+            chain_valid=False,
+            chain_length=0,
+            chain_head_hash=GENESIS_HASH,
+            synced_repos_total=0,
+            sealed_assets_total=0,
+            sealed_bundles_total=0,
+            accounts_repos=(),
+            db_size_bytes=0,
+            sha256_verification=sha_result,
+        )
+
+    db_size_bytes = int(db_path.stat().st_size)
+
+    with sqlite3.connect(f"file:{db_path}?mode=ro", uri=True) as conn:
+        conn.execute("PRAGMA busy_timeout = 5000;")
+
+        existing_tables = {
+            row[0]
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            ).fetchall()
+        }
+
+        if "audit_chain" in existing_tables:
+            chain_valid, chain_length, chain_head = verify_audit_chain_ro(conn)
+            sealed_bundles_total = int(
+                conn.execute(
+                    "SELECT COUNT(*) FROM audit_chain WHERE action = 'SEAL_BUNDLE'"
+                ).fetchone()[0]
+            )
+        else:
+            chain_valid, chain_length, chain_head = False, 0, GENESIS_HASH
+            sealed_bundles_total = 0
+
+        if "pipeline_repos" in existing_tables:
+            synced_repos_total = int(
+                conn.execute("SELECT COUNT(*) FROM pipeline_repos").fetchone()[0]
+            )
+            account_rows = conn.execute(
+                """
+                SELECT github_account, COUNT(*)
+                FROM pipeline_repos
+                GROUP BY github_account
+                ORDER BY github_account ASC
+                """
+            ).fetchall()
+            accounts_repos = tuple((str(a), int(c)) for a, c in account_rows)
+        else:
+            synced_repos_total = 0
+            accounts_repos = ()
+
+        if "sealed_assets" in existing_tables:
+            sealed_assets_total = int(
+                conn.execute("SELECT COUNT(*) FROM sealed_assets").fetchone()[0]
+            )
+        else:
+            sealed_assets_total = 0
+
+    return PipelineMetricsSnapshot(
+        generated_epoch=now.timestamp(),
+        generated_utc=now.isoformat(),
+        chain_valid=chain_valid,
+        chain_length=chain_length,
+        chain_head_hash=chain_head,
+        synced_repos_total=synced_repos_total,
+        sealed_assets_total=sealed_assets_total,
+        sealed_bundles_total=sealed_bundles_total,
+        accounts_repos=accounts_repos,
+        db_size_bytes=db_size_bytes,
+        sha256_verification=sha_result,
+    )
+
+
+def render_openmetrics(snapshot: PipelineMetricsSnapshot) -> str:
+    """Render metrics in OpenMetrics 1.0 text exposition format."""
+    chain_info_labels = (
+        f'chain_head_prefix="{_escape_label_value(snapshot.chain_head_hash[:16])}",'
+        f'valid="{str(snapshot.chain_valid).lower()}"'
+    )
+    sha = snapshot.sha256_verification
+
+    lines: list[str] = [
+        "# TYPE adpbetty_audit_chain_valid gauge",
+        "# UNIT adpbetty_audit_chain_valid ",
+        "# HELP adpbetty_audit_chain_valid Whether the append-only audit hash chain verifies without breaks (1=valid, 0=invalid).",
+        f"adpbetty_audit_chain_valid {1 if snapshot.chain_valid else 0}",
+        "# TYPE adpbetty_audit_chain_events gauge",
+        "# UNIT adpbetty_audit_chain_events ",
+        "# HELP adpbetty_audit_chain_events Total number of entries in the audit_chain table.",
+        f"adpbetty_audit_chain_events {snapshot.chain_length}",
+        "# TYPE adpbetty_audit_chain_info info",
+        "# UNIT adpbetty_audit_chain_info ",
+        "# HELP adpbetty_audit_chain_info Metadata for the current audit chain head.",
+        f"adpbetty_audit_chain_info{{{chain_info_labels}}} 1",
+        "# TYPE adpbetty_sha256_verification_status gauge",
+        "# UNIT adpbetty_sha256_verification_status ",
+        "# HELP adpbetty_sha256_verification_status Status of the latest SHA-256 manifest verification run (1=pass, 0=fail).",
+        f"adpbetty_sha256_verification_status {sha.run_status}",
+        "# TYPE adpbetty_sha256_verified_artifacts_total gauge",
+        "# UNIT adpbetty_sha256_verified_artifacts_total ",
+        "# HELP adpbetty_sha256_verified_artifacts_total Total number of artifacts that passed SHA-256 checksum verification.",
+        f"adpbetty_sha256_verified_artifacts_total {sha.verified_artifacts_total}",
+        "# TYPE adpbetty_sha256_directory_verified_artifacts gauge",
+        "# UNIT adpbetty_sha256_directory_verified_artifacts ",
+        "# HELP adpbetty_sha256_directory_verified_artifacts Verified SHA-256 artifacts per local directory.",
+    ]
+
+    for dir_name, count in sha.verified_by_dir:
+        safe_dir = _escape_label_value(dir_name)
+        lines.append(
+            f'adpbetty_sha256_directory_verified_artifacts{{directory="{safe_dir}"}} {count}'
+        )
+
+    lines.extend(
+        [
+            "# TYPE adpbetty_sha256_verification_errors_total gauge",
+            "# UNIT adpbetty_sha256_verification_errors_total ",
+            "# HELP adpbetty_sha256_verification_errors_total Number of checksum mismatches, missing files, or malformed manifest lines.",
+            f"adpbetty_sha256_verification_errors_total {sha.verification_errors_total}",
+            "# TYPE adpbetty_pipeline_synced_repos gauge",
+            "# UNIT adpbetty_pipeline_synced_repos ",
+            "# HELP adpbetty_pipeline_synced_repos Total repositories synced into local mirrors across accounts.",
+            f"adpbetty_pipeline_synced_repos {snapshot.synced_repos_total}",
+            "# TYPE adpbetty_pipeline_account_repos gauge",
+            "# UNIT adpbetty_pipeline_account_repos ",
+            "# HELP adpbetty_pipeline_account_repos Repositories tracked per GitHub account.",
+        ]
+    )
+
+    for account, count in snapshot.accounts_repos:
+        safe_acct = _escape_label_value(account)
+        lines.append(
+            f'adpbetty_pipeline_account_repos{{github_account="{safe_acct}"}} {count}'
+        )
+
+    lines.extend(
+        [
+            "# TYPE adpbetty_vault_sealed_assets gauge",
+            "# UNIT adpbetty_vault_sealed_assets ",
+            "# HELP adpbetty_vault_sealed_assets Number of sealed assets recorded in the custody ledger.",
+            f"adpbetty_vault_sealed_assets {snapshot.sealed_assets_total}",
+            "# TYPE adpbetty_vault_sealed_bundles_total counter",
+            "# UNIT adpbetty_vault_sealed_bundles_total ",
+            "# HELP adpbetty_vault_sealed_bundles_total Total sealed vault bundles built by the pipeline.",
+            f"adpbetty_vault_sealed_bundles_total {snapshot.sealed_bundles_total}",
+            "# TYPE adpbetty_ledger_database_bytes gauge",
+            "# UNIT adpbetty_ledger_database_bytes bytes",
+            "# HELP adpbetty_ledger_database_bytes Size of the SQLite custody database file in bytes.",
+            f"adpbetty_ledger_database_bytes {snapshot.db_size_bytes}",
+            "# TYPE adpbetty_exporter_last_run_timestamp_seconds gauge",
+            "# UNIT adpbetty_exporter_last_run_timestamp_seconds seconds",
+            "# HELP adpbetty_exporter_last_run_timestamp_seconds Unix epoch timestamp when metrics were last exported.",
+            f"adpbetty_exporter_last_run_timestamp_seconds {snapshot.generated_epoch:.3f}",
+            "# EOF",
+            "",
+        ]
+    )
+    return "\n".join(lines)
+
+
+def write_openmetrics_atomic(
+    metrics_path: Path = DEFAULT_METRICS_PATH,
+    staging_dir: Path = DEFAULT_STAGING_DIR,
+    db_path: Path = DEFAULT_DB_PATH,
+    artifact_dirs: Iterable[Path] = DEFAULT_ARTIFACT_DIRS,
+    extra_headers: Iterable[str] = (),
+) -> Path:
+    """Stage and atomically replace the OpenMetrics output file."""
+    snapshot = collect_pipeline_metrics(db_path=db_path, artifact_dirs=artifact_dirs)
+    body = render_openmetrics(snapshot)
+    if extra_headers:
+        header_block = "\n".join(extra_headers) + "\n"
+        body = header_block + body
+
+    staging_dir.mkdir(parents=True, exist_ok=True)
+    metrics_path.parent.mkdir(parents=True, exist_ok=True)
+
+    staged_file = staging_dir / f".{metrics_path.name}.tmp.{os.getpid()}"
+    staged_file.write_text(body, encoding="utf-8")
+    os.chmod(staged_file, 0o644)
+    os.replace(staged_file, metrics_path)
+    return metrics_path
+
+
+if __name__ == "__main__":
+    out = write_openmetrics_atomic()
+    print(f"Wrote OpenMetrics snapshot to {out}")
+1{
+  "schema_version": "1.0.0",
+  "record_id": "rel-20261027-google-fitbit-edge",
+  "source": {
+    "platform": "Google Health Community",
+    "post_date": "2026-10-30",
+    "locale": "es",
+    "announcement_type": "retail_availability"
+  },
+  "product": {
+    "name": "Google Fitbit Edge",
+    "manufacturer": "Google",
+    "category": "health_fitness_tracker",
+    "announced_date": "2026-10-12",
+    "release_date": "2026-10-27",
+    "msrp_usd": 179.99,
+    "hardware": {
+      "display": "1.34-inch AMOLED",
+      "chassis": "recycled_aluminum",
+      "controls": ["touchscreen", "physical_side_button"],
+      "battery": {
+        "life_days": 7,
+        "fast_charge_minutes_for_1_day": 5,
+        "user_replaceable": true
+      },
+      "water_resistance": ["IP68", "5ATM"],
+      "sensors": [
+        "multi_satellite_gps",
+        "altimeter",
+        "optical_heart_rate",
+        "ecg",
+        "spo2",
+        "skin_temperature"
+      ],
+      "nfc_payments": false
+    },
+    "software": {
+      "os": "Fitbit OS",
+      "compatibility": ["Android 11+", "iOS 16.4+"],
+      "companion_app": "Google Health",
+      "included_trial": "3-month Google Health Premium (Gemini coaching)"
+    }
+  }
+}
+64{
+  "schema_version": "1.0.0",
+  "record_id": "rel-20261027-google-fitbit-edge",
+  "source": {
+    "platform": "Google Health Community",
+    "post_date": "2026-10-30",
+    "locale": "es",
+    "announcement_type": "retail_availability"
+  },
+  "product": {
+    "name": "Google Fitbit Edge",
+    "manufacturer": "Google",
+    "category": "health_fitness_tracker",
+    "announced_date": "2026-10-12",
+    "release_date": "2026-10-27",
+    "msrp_usd": 179.99,
+    "hardware": {
+      "display": "1.34-inch AMOLED",
+      "chassis": "recycled_aluminum",
+      "controls": ["touchscreen", "physical_side_button"],
+      "battery": {
+        "life_days": 7,
+        "fast_charge_minutes_for_1_day": 5,
+        "user_replaceable": true
+      },
+      "water_resistance": ["IP68", "5ATM"],
+      "sensors": [
+        "multi_satellite_gps",
+        "altimeter",
+        "optical_heart_rate",
+        "ecg",
+        "spo2",
+        "skin_temperature"
+      ],
+      "nfc_payments": false
+    },
+    "software": {
+      "os": "Fitbit OS",
+      "compatibility": ["Android 11+", "iOS 16.4+"],
+      "companion_app": "Google Health",
+      "included_trial": "3-month Google Health Premium (Gemini coaching)"
+    }
+  }
+}
+1.0.services:
+  vaultwarden:
+    image: vaultwarden/server:latest
+    container_name: vaultwarden
+    restart: unless-stopped
+    environment:
+      DOMAIN: "https://vault.yourdomain.internal" # Or your Tailscale/LAN/public domain
+      SIGNUPS_ALLOWED: "true" # Flip to "false" after creating your account
+      WEBSOCKET_ENABLED: "true"
+    volumes:
+      - ./vw-data:/data
+    ports:
+      - "127.0.0.1:8080:80"
+16.docker compose up -d
+1.3data:/datahttps://vault.yourdomain.internalservices:
+  vaultwarden:
+    image: vaultwarden/server:latest
+    container_name: vaultwarden
+    restart: unless-stopped
+    environment:
+      DOMAIN: "https://vault.yourdomain.internal" # Or your Tailscale/LAN/public domain
+      SIGNUPS_ALLOWED: "true" # Flip to "false" after creating your account
+      WEBSOCKET_ENABLED: "true"
+    volumes:
+      - ./vw-data:/data
+    ports:
+      - "127.0.0.1:8080:80"
+https://vault.yourdomain.internal
+data:/data
+docker compose up -d
+https://vault.yourdomain.internal
 services:
   vaultwarden:
     image: vaultwarden/server:latest
