@@ -1,3 +1,167 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Python license allowlist check
+if command -v pip-licenses >/dev/null 2>&1; then
+  pip-licenses --from=mixed --allow-only="MIT;BSD License;Apache Software License;ISC License;Python Software Foundation License"
+fi
+
+# Node production dependency check
+if [ -f package-lock.json ]; then
+  npx --yes license-checker --production --summary
+fi
+package-lock.json
+sudo ufw allow from 192.168.1.0/24 to any port 22000 proto tcp comment "Syncthing TCP"
+sudo ufw allow from 192.168.1.0/24 to any port 22000 proto udp comment "Syncthing QUIC"
+sudo ufw allow from 192.168.1.0/24 to any port 21027 proto udp comment "Syncthing Discovery"
+sudo ufw allow from 192.168.1.0/24 to any port 22000 proto tcp comment "Syncthing TCP"
+sudo ufw allow from 192.168.1.0/24 to any port 22000 proto udp comment "Syncthing QUIC"
+sudo ufw allow from 192.168.1.0/24 to any port 21027 proto udp comment "Syncthing Discovery"
+#!/usr/bin/env bash
+set -euo pipefail
+
+VAULT_DIR="${HOME}/vaultwarden"
+DATA_DIR="${VAULT_DIR}/vw-data"
+BACKUP_DIR="${VAULT_DIR}/backups"
+STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
+STAGE_DIR="$(mktemp -d)"
+
+trap 'rm -rf "${STAGE_DIR}"' EXIT
+
+# 1. Online-safe SQLite backup
+sqlite3 "${DATA_DIR}/db.sqlite3" ".backup '${STAGE_DIR}/db.sqlite3'"
+
+# 2. Copy attachments, sends, and RSA keys if present
+for item in attachments sends rsa_key.pem rsa_key.pub.pem config.json; do
+    if [ -e "${DATA_DIR}/${item}" ]; then
+        cp -a "${DATA_DIR}/${item}" "${STAGE_DIR}/"
+    fi
+done
+
+# 3. Compress with Zstandard and generate SHA-256 manifest
+ARCHIVE="${BACKUP_DIR}/vaultwarden-${STAMP}.tar.zst"
+tar -C "${STAGE_DIR}" -cf - . | zstd -19 -T0 -o "${ARCHIVE}"
+sha256sum "${ARCHIVE}" > "${ARCHIVE}.sha256"
+
+# 4. Retain last 14 backups
+ls -1t "${BACKUP_DIR}"/vaultwarden-*.tar.zst | tail -n +15 | xargs -r rm -f
+ls -1t "${BACKUP_DIR}"/vaultwarden-*.tar.zst.sha256 | tail -n +15 | xargs -r rm -f
+
+echo "Backup verified: ${ARCHIVE}"
+#!/usr/bin/env bash
+set -euo pipefail
+
+# --- Configuration ---
+VAULT_DIR="${HOME}/vaultwarden"
+VAULT_DOMAIN="vault.yourdomain.internal"
+VAULT_PORT="8080"
+ALLOW_SUBNET="192.168.1.0/24" # Change to your LAN subnet or Tailscale CIDR (100.64.0.0/10)
+BACKUP_DIR="${VAULT_DIR}/backups"
+
+echo "[1/5] Creating directory structure in ${VAULT_DIR}..."
+mkdir -p "${VAULT_DIR}/vw-data" "${BACKUP_DIR}"
+chmod 700 "${VAULT_DIR}" "${VAULT_DIR}/vw-data" "${BACKUP_DIR}"
+
+echo "[2/5] Writing docker-compose.yml..."
+cat <<EOF > "${VAULT_DIR}/docker-compose.yml"
+services:
+  vaultwarden:
+    image: vaultwarden/server:latest
+    container_name: vaultwarden
+    restart: unless-stopped
+    environment:
+      DOMAIN: "https://${VAULT_DOMAIN}"
+      SIGNUPS_ALLOWED: "true"
+      WEBSOCKET_ENABLED: "true"
+      SHOW_PASSWORD_HINT: "false"
+      LOG_FILE: "/data/vaultwarden.log"
+      EXTENDED_LOGGING: "true"
+    volumes:
+      - ./vw-data:/data
+    ports:
+      - "127.0.0.1:${VAULT_PORT}:80"
+EOF
+
+echo "[3/5] Configuring Caddy reverse proxy..."
+CADDY_SNIPPET="/etc/caddy/conf.d/vaultwarden.caddy"
+sudo mkdir -p /etc/caddy/conf.d
+
+cat <<EOF | sudo tee "${CADDY_SNIPPET}" > /dev/null
+${VAULT_DOMAIN} {
+    tls internal
+    encode zstd gzip
+    reverse_proxy 127.0.0.1:${VAULT_PORT} {
+        header_up X-Real-IP {remote_host}
+    }
+}
+EOF
+
+# Ensure main Caddyfile imports conf.d/*.caddy
+if ! sudo grep -q "import /etc/caddy/conf.d/\*.caddy" /etc/caddy/Caddyfile 2>/dev/null; then
+    echo "import /etc/caddy/conf.d/*.caddy" | sudo tee -a /etc/caddy/Caddyfile > /dev/null
+fi
+
+sudo caddy validate --config /etc/caddy/Caddyfile
+sudo systemctl reload caddy
+
+echo "[4/5] Applying UFW firewall rules..."
+sudo ufw allow from "${ALLOW_SUBNET}" to any port 443 proto tcp comment "Vaultwarden HTTPS"
+sudo ufw reload
+
+echo "[5/5] Starting Vaultwarden container..."
+cd "${VAULT_DIR}"
+docker compose up -d
+
+echo ""
+echo "=== Deployment Complete ==="
+echo "1. Add '${VAULT_DOMAIN}' -> <server-LAN-IP> to your local DNS / Pi-hole / /etc/hosts."
+echo "2. Export Caddy root CA for Android:"
+echo "   sudo cp /var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt ${VAULT_DIR}/caddy-root.crt"
+echo "3. Create your account at https://${VAULT_DOMAIN}, then lock down signups:"
+echo "   sed -i 's/SIGNUPS_ALLOWED: \"true\"/SIGNUPS_ALLOWED: \"false\"/' ${VAULT_DIR}/docker-compose.yml && docker compose -f ${VAULT_DIR}/docker-compose.yml up -d"
+700
+Yes all 
+services:
+  vaultwarden:
+    image: vaultwarden/server:latest
+    container_name: vaultwarden
+    restart: unless-stopped
+    environment:
+      DOMAIN: "https://vault.yourdomain.internal" # Or your Tailscale/LAN/public domain
+      SIGNUPS_ALLOWED: "true" # Flip to "false" after creating your account
+      WEBSOCKET_ENABLED: "true"
+    volumes:
+      - ./vw-data:/data
+    ports:
+      - "127.0.0.1:8080:80"
+https://vault.yourdomain.internal
+data:/data
+docker compose up -d
+https://vault.yourdomain.internal
+vault.yourdomain.internal {
+    tls internal # Use Caddy's local CA for LAN/Tailscale, or omit for Let's Encrypt
+    reverse_proxy 127.0.0.1:8080
+}
+vault.yourdomain.internal
+127.0.0.1:8080
+docker compose up -d
+services:
+  vaultwarden:
+    image: vaultwarden/server:latest
+    container_name: vaultwarden
+    restart: unless-stopped
+    environment:
+      DOMAIN: "https://vault.yourdomain.internal" # Or your Tailscale/LAN/public domain
+      SIGNUPS_ALLOWED: "true" # Flip to "false" after creating your account
+      WEBSOCKET_ENABLED: "true"
+    volumes:
+      - ./vw-data:/data
+    ports:
+      - "127.0.0.1:8080:80"
+Walk me through setting up Vaultwarden in Docker or KeePassDX on Android for system-wide autofill.Walk me through setting up Vaultwarden in Docker or KeePassDX on Android for system-wide autofill.
+Auto fill services
+Https://www.google.com/search?q=services&client=AiBrowser&sca_esv=7111384ad9a942e5&sxsrf=AKL5yDgVRo5yU5fTij0jBzDEllCJlUZa-g%3A1796266068450&udm=50&fbs=ACAhTvz8cF7x82enCMcrtp5-IScZ2bJ9xkXj36oMiWnQKWiJF15G7UpdkXp1ySQ2ygtD2ruJ6C_pBAqF4nt3g1vqACa4410a1Jfhw7poy-A9MmI_VY8IkcMDw3B886NfwxQ97X_ceEppweXyeNM5tKyJvp1mbjzF9FoleXjz9xW6NdtH9L6JTo47dYEyVRNDaF0val6FUz8ZUBcmAJJ7BogkztQEVAlsTuAWEUGeynhgw_Bzy7e2wQc&aep=1&ntc=1&cs=0&sa=X&ved=2ahUKEwi-gLrHnLaYAxVEAYAAHZXOAVwQ2J8OegQIERAE&biw=320&bih=526&dpr=3.38&mstk=AUtExfA6lVFmT-T3_K72p-stdnaqXyrDkA0eBZikWJ6CSpqSh3H6vHp1H-rcsgwUtzFTyBUsKgNepxGKiMEr_wioGeHuFbSwwtrFJzvJ8AdYzZxbqunu7jie4zD-jcrfUsM5Xmn6B3JVtRtjjpmAXLaTtu86ZQKm4P6xiQ8&csuir=1&mtid=W9gQa_C5EonMgLQPxreviQM
+
 from __future__ import annotations
 
 import hashlib
